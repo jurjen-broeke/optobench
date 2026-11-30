@@ -51,5 +51,5 @@
 <rect x='562' y='188' width='158' height='36' rx='8' fill='none' fill-opacity='1' stroke='#9a9a9a' stroke-width='1.25'/>
 <text x='574' y='210' fill='#1f1f1f'>M15 GPU, tissue MC</text>
 <text x='24' y='708' font-size='11.5' fill='#1f1f1f'>G1: Phase A loop proven on a real bench; SolidCraft assembly and parameter commands stable for two releases</text>
-<text x='24' y='728' font-size='11.5' fill='#1f1f1f'>G2: every write verified by read-back on the golden scenes and in the nightly contract tests</text>
+<text x='24' y='728' font-size='11.5' fill='#1f1f1f'>G2: every write verified by read-back on the golden scenes and in the contract tests run locally</text>
 </svg>

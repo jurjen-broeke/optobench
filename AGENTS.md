@@ -56,6 +56,14 @@ cargo test --workspace
 cargo xtask check          # layers, naming deny-list, bundled assets
 ```
 
+When the change touches `optobench-bridge`, and after each SolidCraft update, also run the
+contract test on a machine with SolidCraft installed (it is not run in CI):
+
+```
+OPTOBENCH_SOLIDCRAFT_CLI=/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli \
+    cargo test -p optobench-bridge --test contract -- --ignored
+```
+
 ## Tests
 
 Reference values come from theory, cited literature, or MIT/Apache tools (Optiland
