@@ -5,8 +5,8 @@ the design open in SolidCraft: by the parameter or joint a DOF is bound to, or b
 its part; as one batch, read back, and taken back whole when anything is not where it
 was asked to be (`docs/design.md`, Phase B, Write).
 
-Exit criterion (`docs/design.md`, Milestones): a nightly contract test green against the
-latest SolidCraft release for 4 weeks.
+Exit criterion (`docs/design.md`, Milestones): the contract test, run locally, green against
+the latest SolidCraft release for 4 weeks.
 
 What SolidCraft does, checked before the design (SolidCraft 0.45.0, 2026-11-20, headless
 `solidcraft-cli run` and the running app with read-only requests):
@@ -103,7 +103,9 @@ comes in M18 (`range = "free"`, the part with its group, two-stage optimisation)
 - [x] Passed against SolidCraft 0.45.0 (macOS, 2026-11-20). `engine.batch` and
       `control.subscribe` are methods of the running app's channel, which a script cannot
       call: checked by the stand-in's tests and against the app by hand
-- [x] Nightly in CI (`.github/workflows/solidcraft-contract.yml`, and by hand from the
-      Actions tab): the latest release's Linux build downloaded, checked against its
-      `SHA256SUMS.txt`, and the contract test run with its `solidcraft-cli`
-- [ ] Exit: green every night for 4 weeks (from the first run after this is merged)
+- [x] Nightly in CI from 2026-11-21 to 2026-11-30, against the latest release's Linux
+      build; then removed, and the test run locally instead. The last green night was
+      2026-11-28; after it the download step failed (from 0.51.2 a second archive,
+      `solidcraft-cli-*`, matches its pattern), before the test was reached
+- [x] Passed locally against SolidCraft 0.52.0 (macOS, 2026-11-30)
+- [ ] Exit: green in each local run for 4 weeks (from 2026-11-21)

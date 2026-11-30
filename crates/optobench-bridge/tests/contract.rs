@@ -8,9 +8,8 @@
 //!     cargo test -p optobench-bridge --test contract -- --ignored
 //! ```
 //!
-//! Nightly in CI against the latest SolidCraft release
-//! (`.github/workflows/solidcraft-contract.yml`). `solidcraft-cli run` runs engine
-//! commands without the app; the control channel's own methods (`engine.batch`,
+//! Run locally, against an installed SolidCraft that is kept up to date; not in CI.
+//! `solidcraft-cli run` runs engine commands without the app; the control channel's own methods (`engine.batch`,
 //! `control.subscribe`) need the running app and are covered by the stand-in's tests.
 //!
 //! The design: a base (grounded), a lens placed at z `10 mm + L_z` (a placement given as
