@@ -663,6 +663,82 @@ fn psf_notes(psf: &Psf) -> Vec<String> {
     notes
 }
 
+/// What of a curve is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveQuantity {
+    /// T.
+    Transmittance,
+    /// R.
+    Reflectance,
+    /// −log₁₀ T; zeros drawn at the curve's floor.
+    Density,
+}
+
+/// Curves by name over `range` (wavelengths in µm, cut to what each covers).
+pub fn curves(
+    curves: &[(String, optobench_trace::coating::CoatingCurve)],
+    quantity: CurveQuantity,
+    range: (f64, f64),
+) -> Graph {
+    let (title, label) = match quantity {
+        CurveQuantity::Transmittance => ("Transmittance", "T"),
+        CurveQuantity::Reflectance => ("Reflectance", "R"),
+        CurveQuantity::Density => ("Optical density", "OD"),
+    };
+    let mut notes = Vec::new();
+    let series = curves
+        .iter()
+        .map(|(name, curve)| {
+            let floor = curve.floor();
+            if let (CurveQuantity::Density, Some(floor)) = (quantity, floor) {
+                notes.push(format!(
+                    "{name}: at its floor the OD is at least {:.2}",
+                    crate::curve::density(floor)
+                ));
+            }
+            let ends = curve.range();
+            let (low, high) = (range.0.max(ends.0), range.1.min(ends.1));
+            let mut wavelengths: Vec<f64> = curve
+                .points()
+                .iter()
+                .map(|p| p.0)
+                .filter(|w| *w > low && *w < high)
+                .collect();
+            if low < high {
+                wavelengths.insert(0, low);
+                wavelengths.push(high);
+            }
+            Series {
+                label: name.clone(),
+                points: wavelengths
+                    .into_iter()
+                    .filter_map(|w| {
+                        let (r, t) = curve.at(w).ok()?;
+                        let y = match quantity {
+                            CurveQuantity::Transmittance => t,
+                            CurveQuantity::Reflectance => r,
+                            CurveQuantity::Density if t > 0.0 => crate::curve::density(t),
+                            CurveQuantity::Density => crate::curve::density(floor?),
+                        };
+                        Some((w * 1e-3, y))
+                    })
+                    .collect(),
+                mark: Mark::Line,
+                reference: false,
+            }
+        })
+        .collect();
+    Graph {
+        title: title.into(),
+        x: Axis::new("wavelength", Unit::Length),
+        y: Axis::new(label, Unit::Number),
+        plot: Plot::Series(series),
+        equal_aspect: false,
+        markers: Vec::new(),
+        notes,
+    }
+}
+
 /// The PSF along its focus line.
 pub fn psf_axial(psf: &Psf) -> Graph {
     Graph {

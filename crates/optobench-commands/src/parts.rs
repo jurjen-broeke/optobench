@@ -268,8 +268,11 @@ pub(crate) fn parts(parameters: &Parameters) -> Result<Value, CommandError> {
 /// header row naming the wavelength, else `["wavelength", "transmittance"]`; also
 /// `reflectance` and `skip`), `wavelength_unit` (`nm` or `um`; default from the header,
 /// else nm), `percent` (default: from the header, else from the values), `reflectance` (without a reflectance column: `complement`, default, R = 1 − T,
-/// or `zero` for absorbing filters), `source` (where it came from), `redistribute`
-/// (default false), `replace` and `data_directory`.
+/// or `zero` for absorbing filters), `kind` (`filter`, default, `detector`, `source` or
+/// `actuator`), `polarization` (`average`, `s` or `p`; default what the file says),
+/// `angle_of_incidence_deg` (likewise), `effective_index` with `effective_index_source`
+/// (the curve then moves with the angle of incidence), `source` (where it came from),
+/// `redistribute` (default false), `replace` and `data_directory`.
 pub(crate) fn import_curve(parameters: &Parameters) -> Result<Value, CommandError> {
     use optobench_io::curves::{self, Column, Options};
     check_keys(
@@ -282,6 +285,11 @@ pub(crate) fn import_curve(parameters: &Parameters) -> Result<Value, CommandErro
             "percent",
             "reflectance",
             "sheet",
+            "kind",
+            "polarization",
+            "angle_of_incidence_deg",
+            "effective_index",
+            "effective_index_source",
             "source",
             "redistribute",
             "replace",
@@ -339,6 +347,39 @@ pub(crate) fn import_curve(parameters: &Parameters) -> Result<Value, CommandErro
         None => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(invalid("`sheet` must be text".into())),
+    };
+    if let Some(v) = parameters.get("kind") {
+        options.kind = v.as_str().and_then(curves::Kind::parse).ok_or_else(|| {
+            invalid("`kind` is \"filter\", \"detector\", \"source\" or \"actuator\"".into())
+        })?;
+    }
+    if let Some(v) = parameters.get("polarization") {
+        options.polarization = Some(
+            v.as_str()
+                .and_then(curves::CurvePolarization::parse)
+                .ok_or_else(|| invalid("`polarization` is \"average\", \"s\" or \"p\"".into()))?,
+        );
+    }
+    let number = |key: &str| match parameters.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| invalid(format!("`{key}` must be a number"))),
+    };
+    options.angle_of_incidence = number("angle_of_incidence_deg")?;
+    options.effective_index = match (
+        number("effective_index")?,
+        parameters.get("effective_index_source"),
+    ) {
+        (None, None) => None,
+        (Some(n), Some(Value::String(from))) if !from.trim().is_empty() => Some((n, from.clone())),
+        _ => {
+            return Err(invalid(
+                "`effective_index` needs `effective_index_source`: where the value comes from"
+                    .into(),
+            ));
+        }
     };
     let source = match parameters.get("source") {
         None => "",

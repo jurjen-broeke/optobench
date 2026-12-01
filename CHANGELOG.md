@@ -3,9 +3,25 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
-## Unreleased
+## 0.10.0 (2026-12-01)
 
-Nothing yet.
+- M21a, filters' curves measured: `curve-properties` gives a curve's class (bandpass with
+  its number of bands, longpass, shortpass, notch, neutral), bands, edges and their widths,
+  blocking and reflectance over stated wavelengths, and what a polarised beam may get where
+  only an average is known; `graph` draws curves as T, R or OD (`of = "curve"`). A curve's
+  floor (the least value a vendor's table ends at) makes an OD a lower bound, said so.
+- `import-curve` asks what a table is (`kind`: filter, detector, source or actuator), keeps
+  the kinds apart, and warns when a file imported as a filter says it is a camera's or a
+  detector's (shown in the window too). The record keeps every set a curve came in, its
+  polarisation, cone and floor, and whether it is a design.
+- A curve moves with the angle of incidence when imported with its coating's effective index
+  and where that comes from (`effective_index`, `effective_index_source`); `embed` keeps it.
+  No file-format change: older versions refuse an embedded `effective_index` rather than
+  trace without it.
+- Changed: between its points a curve's T is interpolated in optical density, not linearly.
+  Curves with closely spaced points change little (and blocking becomes right between
+  points); a coarse table changes on its edges: halfway between T 0.1 and 0.9 it now gives
+  0.3, where it gave 0.5.
 
 ## 0.9.0 (2026-11-27)
 

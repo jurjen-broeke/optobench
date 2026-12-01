@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod curve_properties;
 mod edit;
 mod embed;
 mod emission;
@@ -244,8 +245,16 @@ const STANDARD: &[Command] = &[
         label: "Import Curve",
         icon: "import-curve",
         effect: Effect::Write,
-        summary: "import a measured R/T table (CSV) into the parts library",
+        summary: "import a filter's R/T table, or a detector's, source's or actuator's spectrum, into the parts library",
         handler: parts::import_curve,
+    },
+    Command {
+        id: "curve-properties",
+        label: "Curve Properties",
+        icon: "curve",
+        effect: Effect::Read,
+        summary: "what a filter's curve is worth: its kind, bands, edges, blocking and reflectance, over a stated range",
+        handler: curve_properties::curve_properties,
     },
     Command {
         id: "embed",

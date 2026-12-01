@@ -126,6 +126,22 @@ Policy's own words they may be shared in designs; the open point is whether the 
 CC BY-SA 4.0 is meant to cover the data too, in which case share-alike would reach the
 designs that carry them.
 
+### Filter vendors' spectra (M21a)
+
+- What the user has (2026-11-30): spectra of Semrock filters and dichroics, downloaded by
+  the user from the vendor's product pages as text; their own header says they are
+  theoretical designs that may be modified from time to time. A camera's response in a
+  spectra viewer's layout, naming the vendor's data sheet as its source.
+- The files state no licence. The vendors' terms of use were not reviewed, so nothing is
+  assumed from them.
+
+Recommendation 6. **Import by the user, never bundle**, as every vendor's data
+(recommendation 2): curves are stored in the user's data directory with
+`redistribute = false`, `embed` lists them instead of embedding them without the user's
+consent, and no test needs them (the corpus test is skipped without the files; numbers
+kept in it are our own calculation's). Vendors' simulation tools are not used for reference
+values (AGENTS.md, clean-room).
+
 ## Recommendation
 
 1. **Bundle** (as code constants or small asset files with a manifest entry and an
@@ -148,6 +164,7 @@ designs that carry them.
 - [x] Approve recommendation 2 (manufacturer catalogues are fetch-only, `redistribute = false`).
 - [x] Approve recommendation 3 (fetch from the literature part of refractiveindex.info).
 - [x] Recommendation 5 (FPbase imported by the user, never bundled; decided 2026-11-12).
+- [ ] Recommendation 6 (filter vendors' spectra imported by the user, never bundled).
 - [ ] FPbase: whether CC BY-SA 4.0 covers the data (share-alike in designs carrying
       them) or only the site, as its Policy suggests. Until settled, imported values carry
       the attribution and the question is shown with the notice at import.
