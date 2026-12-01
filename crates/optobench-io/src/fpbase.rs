@@ -476,7 +476,7 @@ impl TwoPhoton {
     }
 }
 
-fn table(rows: &[(f64, f64)]) -> String {
+pub(crate) fn table(rows: &[(f64, f64)]) -> String {
     let cells: Vec<String> = rows.iter().map(|(w, v)| format!("[{w}, {v}]")).collect();
     let mut out = String::from("[\n");
     for chunk in cells.chunks(6) {

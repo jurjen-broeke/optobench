@@ -494,9 +494,20 @@ corpus/detectors/      quantum efficiencies (from a file or a spec sheet, with i
 
 ## Open questions
 
-- **Q2** In the first reference case: which light images jRGECO (another Spectra X line, or
-  a laser), one-photon or two-photon, and does all light share the objective? Which jRGECO,
-  BFP and ChR2 variants, and which bandpass is in the 470 nm channel?
+- **Q2** Answered (2026-12-01, `corpus/optogenetics`): one-photon imaging by a CoolLED pE-4000
+  (channel A for the BFP, C for jRGECO1a; B unused) with the triple set DA/FI/TR-3X-A, its
+  exciters in the light engine; stimulation by a Lumencor cyan LED through FF01-475/28, in a
+  second layer above the imaging cube with its own beamsplitter, to be determined; a Prime 95B
+  camera; EBFP, jRGECO1a and ChR2 (C1) from the files. Powers and concentrations are adjusted
+  to expression, so only ratios are reported. No other ChR2 spectrum is to be had: the table
+  ends at 400 and 559 nm, so what the BFP light and the red part of the jRGECO1a light do to it
+  stays unknown. The BFP is one static image, taken with the stimulation beamsplitter out (the
+  user, 2026-12-01), so a longpass near 500 nm is enough for the rest: it reflects the cyan
+  light and passes 95 % of jRGECO1a's signal (`FF498-Di01`; in and out, as calculated). To
+  image the BFP with it in place it would have to reflect one band only, about 458 to 494 nm,
+  and pass 380 to 450 nm and from 505 nm (`tests/optogenetics.rs`, local). The stimulation
+  light also makes jRGECO1a itself glow, about 0.3 of the imaging signal per launched mW,
+  which no filter removes
 - **Q5** Must planar layouts branch, or are table layouts enough for cubes?
 - **Q7** Photons per second on the detector are in, with an exposure and shot noise; are read
   noise and pixels wanted too?

@@ -325,6 +325,19 @@ fn spectra_are_imported_named_and_embedded() {
         alone["embedded"][0],
         json!({ "kind": "spectrum", "name": "led-470", "library": "absent" })
     );
+    // Several columns of values: the first is taken, and said; another by `columns`.
+    let file = data.write(
+        "two.csv",
+        "wavelength,dye ex,dye em\n440,0.1,0.0\n450,0.2,0.5\n460,0.3,1.0\n",
+    );
+    let mut p = json!({ "path": file, "name": "two", "source": "made up", "kind": "source" });
+    let r = data.run("import-curve", p.clone()).expect("imported");
+    let said = r["curve"]["warnings"][0].as_str().expect("a warning");
+    assert!(said.contains("`dye ex` was taken, not `dye em`"), "{said}");
+    p["columns"] = json!(["wavelength", "skip", "transmittance"]);
+    p["name"] = json!("two-em");
+    let r = data.run("import-curve", p).expect("imported");
+    assert_eq!(r["curve"]["warnings"], json!([]));
     // A filter's curve is no source's spectrum.
     let file = data.write(
         "f.csv",
