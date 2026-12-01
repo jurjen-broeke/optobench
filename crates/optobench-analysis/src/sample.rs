@@ -136,6 +136,7 @@ pub fn sample_light(
         above,
         below,
         diameter,
+        ..
     } = &element.kind
     else {
         return Err(format!("`{}` is not a sample", element.id));

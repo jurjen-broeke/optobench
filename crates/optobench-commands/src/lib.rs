@@ -28,6 +28,7 @@ mod graph;
 mod heating;
 mod ideal;
 mod irises;
+mod light;
 mod materials;
 mod moves;
 mod optimize;
@@ -265,6 +266,22 @@ const STANDARD: &[Command] = &[
         effect: Effect::Read,
         summary: "which curves of an imported filter set are a cube's exciter, beamsplitter and emitter",
         handler: cube_set::cube_set,
+    },
+    Command {
+        id: "illumination",
+        label: "Illumination",
+        icon: "excitation",
+        effect: Effect::Read,
+        summary: "the light at the sample per source: power, spectrum, irradiance, the share outside its exciter's band and excitation rates",
+        handler: light::illumination,
+    },
+    Command {
+        id: "leak",
+        label: "Leak",
+        icon: "emission",
+        effect: Effect::Read,
+        summary: "the excitation light that reaches the detectors, by reflection and scattered back by the sample, and what held it back",
+        handler: light::leak,
     },
     Command {
         id: "embed",

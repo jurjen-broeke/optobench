@@ -80,6 +80,8 @@ struct AddForm {
     parts: Vec<Value>,
     /// Filters to choose from.
     filters: Vec<FilterChoice>,
+    /// Imported detectors' responses to choose from.
+    responses: Vec<String>,
     /// Imported sets to fill a cube from; the one chosen (`cube-set`'s result), and what is
     /// picked of it where it has several.
     sets: Vec<String>,
@@ -965,6 +967,7 @@ impl App {
             search: String::new(),
             parts: Vec::new(),
             filters: Vec::new(),
+            responses: Vec::new(),
             sets: Vec::new(),
             set: None,
             picks: Default::default(),
@@ -979,6 +982,8 @@ impl App {
             form.parts = self.parts_of(part_type);
         } else if kind.class().is_some() {
             form.filters = self.filters();
+        } else if kind == Type::Camera {
+            form.responses = self.responses();
         } else if kind == Type::Cube {
             form.sets = self.sets();
         } else if kind.questions().is_empty() {
@@ -1041,6 +1046,17 @@ impl App {
             .unwrap_or_default()
             .into_iter()
             .filter(|p| p["type"] == part_type)
+            .collect()
+    }
+
+    /// The names of the imported detectors' responses.
+    fn responses(&mut self) -> Vec<String> {
+        self.quick("curves", json!({}))
+            .and_then(|v| v["curves"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c["kind"] == "detector")
+            .filter_map(|c| c["name"].as_str().map(str::to_owned))
             .collect()
     }
 
@@ -1158,6 +1174,23 @@ impl App {
                     if !form.ideal {
                         return;
                     }
+                }
+                if form.kind == Type::Camera {
+                    if form.responses.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "No response imported yet: run import-curve with kind \"detector\"",
+                            )
+                            .color(DARK.text_dim),
+                        );
+                    }
+                    for name in form.responses.clone() {
+                        if ui.button(&name).clicked() {
+                            form.filling = Filling::Curve(name);
+                            place = true;
+                        }
+                    }
+                    return;
                 }
                 if matches!(form.kind, Type::LibraryLens | Type::LibraryMirror) {
                     place |= part_list(ui, &mut form);
@@ -3962,6 +3995,37 @@ mod exit {
             "named"
         );
         assert_eq!(written(), before);
+        // A camera by an imported response, and a passive detector.
+        h.state_mut().add_form = None;
+        let file = dir.join("cam.csv");
+        std::fs::write(&file, "Wavelength (nm),Value\n400,0.2\n700,0.8\n").expect("written");
+        optobench_commands::Registry::standard()
+            .run(
+                "import-curve",
+                &json!({ "path": file.to_string_lossy(), "name": "cam", "source": "made up",
+                         "kind": "detector", "data_directory": dir.to_string_lossy() }),
+            )
+            .expect("imported");
+        click(&mut h, "Detector types");
+        click(&mut h, "Camera");
+        click(&mut h, "cam");
+        place(&mut h);
+        click(&mut h, "Detector types");
+        click(&mut h, "Passive detector");
+        place(&mut h);
+        let before = written();
+        assert!(
+            before.contains("quantum_efficiency = { curve = \"cam\" }")
+                && before.contains("passive = true"),
+            "{before}"
+        );
+        let drawn = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.as_ref())
+            .is_some_and(|s| s.items.iter().any(|i| i.id == "D2"));
+        assert!(drawn, "a passive detector is drawn");
         // A filter cube, ideal; one Undo takes it all out again; Remove takes it out from
         // any of its parts.
         h.state_mut().add_form = None;

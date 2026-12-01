@@ -78,6 +78,7 @@ fn step_lens_traces_like_the_same_lens_defined_inline() {
             pixels: (40, 40),
             quantum_efficiency: None,
             returning: false,
+            passive: false,
         }],
         solids: vec![],
         // As the sidecar has it by default.

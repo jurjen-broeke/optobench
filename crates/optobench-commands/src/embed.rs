@@ -34,7 +34,7 @@ enum Found {
 struct Used {
     materials: BTreeMap<String, Found>,
     curves: BTreeMap<String, Found>,
-    spectra: BTreeMap<String, Found>,
+    spectra: BTreeMap<String, (Found, curves::Kind)>,
 }
 
 /// Reads a design (without its `[resolved]` section) with the user's data first and the
@@ -87,22 +87,22 @@ fn trace_uses(
             }),
         }
     };
-    let spectrum_lookup = |name: &str| {
+    let spectrum_lookup = |name: &str, kind| {
         let from_data = match data {
-            Some(root) => curves::load_source(root, name),
-            None => scene_file::no_spectra(name),
+            Some(root) => curves::load_points(root, name, kind),
+            None => scene_file::no_spectra(name, kind),
         };
         match from_data {
             Ok(points) => {
                 used.borrow_mut()
                     .spectra
-                    .insert(name.to_owned(), Found::Data);
+                    .insert(name.to_owned(), (Found::Data, kind));
                 Ok(points)
             }
-            Err(e) => old.spectrum(name).map_or(Err(e), |points| {
+            Err(e) => old.spectrum(name, kind).map_or(Err(e), |points| {
                 used.borrow_mut()
                     .spectra
-                    .insert(name.to_owned(), Found::Embedded);
+                    .insert(name.to_owned(), (Found::Embedded, kind));
                 Ok(points)
             }),
         }
@@ -291,7 +291,7 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
         }
     }
     let mut spectrum_entries: Vec<(String, Table)> = Vec::new();
-    for (name, found) in &used.spectra {
+    for (name, (found, kind)) in &used.spectra {
         match (found, &data) {
             (Found::Data, Some(root)) => {
                 let record = curves::record(root, name).map_err(failed)?;
@@ -304,7 +304,7 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
                     }));
                     continue;
                 }
-                let points = curves::load_source(root, name).map_err(failed)?;
+                let points = curves::load_points(root, name, *kind).map_err(failed)?;
                 let mut table = Table::new();
                 table.insert("sha256".into(), Toml::String(text_of(&record, "sha256")));
                 table.insert("source".into(), Toml::String(text_of(&record, "source")));
@@ -312,6 +312,9 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
                     "redistribute".into(),
                     Toml::Boolean(record["redistribute"] == true),
                 );
+                if *kind != curves::Kind::Source {
+                    table.insert("kind".into(), Toml::String(kind.name().into()));
+                }
                 table.insert(
                     "points".into(),
                     Toml::Array(

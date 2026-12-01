@@ -663,6 +663,52 @@ fn psf_notes(psf: &Psf) -> Vec<String> {
     notes
 }
 
+/// The spectral power (W/nm) on a detector, per source with a continuous spectrum; light of
+/// single wavelengths in the notes.
+pub fn detector_spectrum(scene: &Scene, result: &optobench_scene::DetectorResult) -> Graph {
+    let mut series = Vec::new();
+    let mut add = |spectra: &[optobench_scene::spectrum::ArrivedSpectrum], suffix: &str| {
+        for s in spectra {
+            let id = scene.sources.get(s.source).map_or("?", |x| x.id.as_str());
+            series.push(Series {
+                label: format!("{id}{suffix}"),
+                points: s
+                    .nodes
+                    .iter()
+                    .filter(|n| n.2 > 0.0)
+                    .map(|n| (n.0 * 1e-3, n.1 / n.2))
+                    .collect(),
+                mark: Mark::Line,
+                reference: false,
+            });
+        }
+    };
+    add(&result.spectra, "");
+    let mut notes: Vec<String> = result
+        .lines
+        .iter()
+        .map(|(w, p)| format!("{:.2} nm: {p:.4e} W", w * 1e3))
+        .collect();
+    if let Some(backward) = &result.backward {
+        add(&backward.spectra, " (backward)");
+        notes.extend(
+            backward
+                .lines
+                .iter()
+                .map(|(w, p)| format!("{:.2} nm backward: {p:.4e} W", w * 1e3)),
+        );
+    }
+    Graph {
+        title: format!("Spectrum on {}", result.id),
+        x: Axis::new("wavelength", Unit::Length),
+        y: Axis::new("W/nm", Unit::Number),
+        plot: Plot::Series(series),
+        equal_aspect: false,
+        markers: Vec::new(),
+        notes,
+    }
+}
+
 /// What of a curve is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurveQuantity {

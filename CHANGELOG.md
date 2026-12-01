@@ -3,6 +3,21 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.14.0 (2026-12-01)
+
+- M21d, the light at the sample: passive detectors (`passive = true`) record what crosses
+  them, each way apart, and change no other result; `illumination` gives per source the
+  power, spectrum and irradiance there, the share outside its exciter's band and each
+  fluorophore's one-photon excitation rate. `trace` gives a detector's light by wavelength
+  (`light`), `graph` draws it (`of = "detector-spectrum"`), and `quantum_efficiency` may be an
+  imported response (`{ curve = "…" }`), which the Add controls offer as a camera.
+- M21e, `leak`: the excitation light that reaches the detectors, by reflection (followed to
+  1e-12 of the launched power) and scattered back by the sample (`diffuse_reflectance`),
+  which filters held it back by how many OD, whether that is a bound, and the OD still needed.
+- Spectra are summed more finely where a curve is steep and at the points of responses and
+  dyes: a sparsely given curve's edge could be 0.4 % wrong.
+- No file-format change: older versions refuse the new keys.
+
 ## 0.13.0 (2026-12-01)
 
 - M21c, sources with a continuous spectrum: `spectrum_table`, an imported one

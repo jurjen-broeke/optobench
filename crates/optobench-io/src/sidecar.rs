@@ -773,10 +773,10 @@ pub fn read_with_step(
             .curve(name)
             .map_or_else(|| (lookups.curves)(name), Ok)
     };
-    let merged_spectra = |name: &str| {
+    let merged_spectra = |name: &str, kind| {
         embedded
-            .spectrum(name)
-            .map_or_else(|| (lookups.spectra)(name), Ok)
+            .spectrum(name, kind)
+            .map_or_else(|| (lookups.spectra)(name, kind), Ok)
     };
     let lookups = &Lookups {
         materials: &merged_materials,
@@ -1293,6 +1293,7 @@ pub fn read_with_step(
                     "quantum_efficiency",
                     "dof",
                     "returning",
+                    "passive",
                 ],
             ),
             &item.context,
@@ -1307,8 +1308,9 @@ pub fn read_with_step(
             frame,
             size,
             pixels: item.count_pair("pixels")?,
-            quantum_efficiency: crate::scene_file::quantum_efficiency(&item)?,
+            quantum_efficiency: crate::scene_file::quantum_efficiency(&item, lookups.spectra)?,
             returning: crate::scene_file::returning(&item)?,
+            passive: crate::scene_file::passive(&item)?,
         });
         let target = Target::Detector(item.text("id")?.to_owned());
         scene

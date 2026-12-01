@@ -247,7 +247,22 @@ pub enum ElementKind {
         below: Option<Medium>,
         /// Lateral extent (mm).
         diameter: f64,
+        /// What it scatters back diffusely, for `leak` (M21e).
+        diffuse: Option<DiffuseReflectance>,
     },
+}
+
+/// A sample's diffuse reflectance, as the user gives it: the share of the light entering a
+/// layer that comes back out of the layer's first face, spread as from a Lambertian surface
+/// (M21e). Only `leak` follows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffuseReflectance {
+    /// The layer, counted from 1.
+    pub layer: usize,
+    /// From 0 to 1, a number or over wavelength.
+    pub reflectance: Spectrum,
+    /// Where the value comes from.
+    pub source: String,
 }
 
 /// An optical element.
@@ -552,6 +567,9 @@ pub struct Detector {
     pub quantum_efficiency: Option<QuantumEfficiency>,
     /// Whether it records returning light only, stopping nothing.
     pub returning: bool,
+    /// Whether it records the light that crosses it, each way apart, and stops nothing
+    /// (M21d).
+    pub passive: bool,
 }
 
 /// What a solid from CAD (STEP) does.
@@ -661,6 +679,9 @@ pub struct Built {
     /// The media of samples' layers: (element index, part, medium index), the part
     /// `above`, `layer 1`, `layer 2`, … or `below`.
     pub sample_media: Vec<(usize, String, usize)>,
+    /// Per monitor of the system the passive detector it is (index into the scene's
+    /// detectors).
+    pub monitors: Vec<usize>,
     /// Per source with a continuous spectrum its first band in the system, and how many it
     /// has.
     pub source_bands: Vec<Option<(usize, usize)>>,
@@ -970,6 +991,7 @@ impl Scene {
                     above,
                     below,
                     diameter,
+                    ..
                 } => {
                     let id = &element.id;
                     if layers.is_empty() || layers.iter().any(|(t, _)| t.is_nan() || *t <= 0.0) {
@@ -1253,6 +1275,7 @@ impl Scene {
             });
         }
 
+        let mut monitors = Vec::new();
         for (index, detector) in self.detectors.iter().enumerate() {
             if detector.pixels.0 == 0 || detector.pixels.1 == 0 {
                 return Err(invalid(format!(
@@ -1262,6 +1285,18 @@ impl Scene {
             }
             // A returning detector is a plane the rays are measured on afterwards.
             if detector.returning {
+                continue;
+            }
+            // A passive one is a plane the rays cross uncut.
+            if detector.passive {
+                monitors.push(index);
+                system
+                    .monitors
+                    .push(optobench_trace::nonsequential::Monitor {
+                        placement: detector.frame.transform(),
+                        half_width: detector.size.0 / 2.0,
+                        half_height: detector.size.1 / 2.0,
+                    });
                 continue;
             }
             let owner = owners.len();
@@ -1332,6 +1367,7 @@ impl Scene {
             system,
             owners,
             sample_media,
+            monitors,
             source_bands: Vec::new(),
         };
         built.source_bands = self.add_bands(&mut built);
@@ -1520,8 +1556,14 @@ impl Scene {
     /// Traces every source through `built` (this scene's [`Scene::build`]) and collects
     /// the results.
     pub fn trace_built(&self, built: &Built) -> SceneTrace {
-        let launches: Vec<Launch> = self
-            .sources
+        let launches = self.launches(built);
+        let (records, ledger) = built.system.trace_launches(launches);
+        self.results(built, records, ledger)
+    }
+
+    /// What every source launches into `built`.
+    pub fn launches(&self, built: &Built) -> Vec<Launch> {
+        self.sources
             .iter()
             .enumerate()
             .flat_map(|(k, s)| {
@@ -1535,17 +1577,19 @@ impl Scene {
                         medium,
                         band: bands.filter(|b| line < b.1).map(|b| b.0 + line),
                         polarization,
+                        shares: None,
                     })
             })
-            .collect();
-        let (records, ledger) = built.system.trace_launches(launches);
-        let bands = built.system.bands();
+            .collect()
+    }
 
+    /// Collects the results of records traced through `built`.
+    pub fn results(&self, built: &Built, records: Vec<RayRecord>, ledger: Ledger) -> SceneTrace {
         let detectors = self
             .detectors
             .iter()
             .enumerate()
-            .map(|(index, detector)| DetectorResult::collect(index, detector, &records, bands))
+            .map(|(index, detector)| DetectorResult::collect(index, detector, &records, built))
             .collect();
 
         let mut clipping: Vec<Clipping> = Vec::new();
@@ -1920,6 +1964,11 @@ pub struct DetectorResult {
     /// Of the light of sources with a continuous spectrum that it stopped, the spectrum,
     /// per source (none for a returning detector).
     pub spectra: Vec<spectrum::ArrivedSpectrum>,
+    /// As `spectra`, the light of single wavelengths: (µm, W), by wavelength.
+    pub lines: Vec<(f64, f64)>,
+    /// For a passive detector, the light that crosses it against its axis (everything else
+    /// is what crosses along it).
+    pub backward: Option<spectrum::Light>,
     /// Whether it is a returning detector ([`Detector::returning`]).
     pub returning: bool,
     /// For a returning detector: the light crossing its plane against its axis, anywhere,
@@ -1989,16 +2038,44 @@ fn plane_crossings(detector: &Detector, records: &[RayRecord], back: bool) -> Ve
 }
 
 impl DetectorResult {
-    fn collect(
-        index: usize,
-        detector: &Detector,
-        records: &[RayRecord],
-        bands: &[optobench_trace::nonsequential::Band],
-    ) -> Self {
+    /// Whether it is a passive detector's.
+    pub fn passive(&self) -> bool {
+        self.backward.is_some()
+    }
+}
+
+/// The records that cross a monitor along its +z, or against it, with where they do.
+fn crossings(
+    records: &[RayRecord],
+    monitor: usize,
+    along: bool,
+) -> impl Iterator<Item = (&RayRecord, &optobench_trace::nonsequential::Passage)> {
+    records.iter().flat_map(move |r| {
+        r.passages
+            .iter()
+            .filter(move |p| p.monitor == monitor && p.along == along)
+            .map(move |p| (r, p))
+    })
+}
+
+impl DetectorResult {
+    fn collect(index: usize, detector: &Detector, records: &[RayRecord], built: &Built) -> Self {
+        let bands = built.system.bands();
         let (width, height) = detector.size;
         let inside =
             |a: &Arrival| a.point.0.abs() <= width / 2.0 && a.point.1.abs() <= height / 2.0;
-        let (arrivals, returned, through) = if detector.returning {
+        let monitor = built.monitors.iter().position(|m| *m == index);
+        let (arrivals, returned, through) = if let Some(monitor) = monitor {
+            let along = crossings(records, monitor, true)
+                .map(|(r, p)| Arrival {
+                    point: p.point,
+                    power: p.power,
+                    direction: p.direction,
+                    direct: r.generation == 0,
+                })
+                .collect();
+            (along, 0.0, 0.0)
+        } else if detector.returning {
             let through = plane_crossings(detector, records, false)
                 .iter()
                 .filter(|a| inside(a))
@@ -2027,13 +2104,30 @@ impl DetectorResult {
                 .collect::<Vec<_>>();
             (arrivals, 0.0, 0.0)
         };
-        let spectra = spectrum::arrived(
-            bands,
+        let stopped = || {
             records
                 .iter()
                 .filter(|r| matches!(r.end, End::Detected { detector, .. } if detector == index))
-                .filter_map(|r| Some((r.band?, r.shares.as_slice(), r.ray.power))),
-        );
+        };
+        let light = match monitor {
+            Some(m) => spectrum::light(
+                bands,
+                crossings(records, m, true)
+                    .map(|(r, p)| (r.band, r.ray.wavelength, p.shares.as_slice(), p.power)),
+            ),
+            None => spectrum::light(
+                bands,
+                stopped().map(|r| (r.band, r.ray.wavelength, r.shares.as_slice(), r.ray.power)),
+            ),
+        };
+        let backward = monitor.map(|m| {
+            spectrum::light(
+                bands,
+                crossings(records, m, false)
+                    .map(|(r, p)| (r.band, r.ray.wavelength, p.shares.as_slice(), p.power)),
+            )
+        });
+        let spectra = light.spectra.clone();
         let hits: Vec<((f64, f64), f64)> = arrivals.iter().map(|a| (a.point, a.power)).collect();
         let power: f64 = hits.iter().map(|h| h.1).sum();
         let direct: Vec<((f64, f64), f64)> = arrivals
@@ -2096,6 +2190,8 @@ impl DetectorResult {
             rms_radius,
             irradiance,
             spectra,
+            lines: light.lines,
+            backward,
             returning: detector.returning,
             returned,
             through,
