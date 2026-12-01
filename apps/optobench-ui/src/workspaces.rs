@@ -4,6 +4,7 @@
 //! SolidCraft's planned plugin workspaces are host-drawn from such declarations, so these
 //! can move over later; the drawing code does not.
 
+use crate::add::Category;
 use crate::theme::{self, Accent};
 
 /// What a ribbon control does.
@@ -40,18 +41,8 @@ pub enum Action {
     Undo,
     /// Take the selected entry out of the design.
     Remove,
-    /// Add a lens to a layout.
-    AddLens,
-    /// Add a mirror to a layout.
-    AddMirror,
-    /// Add a source to a layout.
-    AddSource,
-    /// Add a detector to a layout.
-    AddDetector,
-    /// Add an iris (a plate with a hole) to a layout.
-    AddIris,
-    /// Add a tube to a layout.
-    AddTube,
+    /// Add an item of a category to a layout.
+    Add(Category),
     /// Tag the selected CAD body as a lens.
     TagLens,
     /// Tag the selected CAD body as a mirror reflecting on the face clicked.
@@ -81,12 +72,7 @@ impl Action {
             Action::New => "New",
             Action::Undo => "Undo",
             Action::Remove => "Remove",
-            Action::AddLens => "Lens",
-            Action::AddMirror => "Mirror",
-            Action::AddSource => "Source",
-            Action::AddDetector => "Detector",
-            Action::AddIris => "Iris",
-            Action::AddTube => "Tube",
+            Action::Add(category) => category.name(),
             Action::TagLens => "Tag Lens",
             Action::TagMirror => "Tag Mirror",
             Action::Apply => "Apply",
@@ -110,12 +96,7 @@ impl Action {
             Action::New => "new",
             Action::Undo => "undo",
             Action::Remove => "remove",
-            Action::AddLens => "add-lens",
-            Action::AddMirror => "add-mirror",
-            Action::AddSource => "add-source",
-            Action::AddDetector => "add-detector",
-            Action::AddIris => "add-iris",
-            Action::AddTube => "add-tube",
+            Action::Add(category) => category.icon(),
             Action::TagLens => "tag-lens",
             Action::TagMirror => "tag-mirror",
             Action::Apply => "apply",
@@ -138,12 +119,7 @@ impl Action {
             }
             Action::Undo => "put the file back as it was before the last change",
             Action::Remove => "take the selected item out of the design",
-            Action::AddLens => "add a biconvex singlet after the last item",
-            Action::AddMirror => "add a flat mirror after the last item",
-            Action::AddSource => "add a collimated beam",
-            Action::AddDetector => "add a screen after the last item",
-            Action::AddIris => "add an iris: a plate with a round hole that clips the beam",
-            Action::AddTube => "add a tube: its inner wall clips the beam",
+            Action::Add(_) => "add an item to the layout; the arrow has its types",
             Action::TagLens => "make the selected CAD body a lens (glass, n = 1.5 to start)",
             Action::TagMirror => {
                 "make the selected CAD body a mirror reflecting on the face you clicked"
@@ -257,6 +233,20 @@ const VIEW_SECTION: Section = Section {
     ],
 };
 
+/// As `VIEW_SECTION`, with the standard views in the menu: the view has them too, and the
+/// Layout ribbon its Add controls.
+const LAYOUT_VIEW_SECTION: Section = Section {
+    name: "VIEW",
+    items: &[
+        button(Control::Action(Action::Rays)),
+        menu(Control::Action(Action::Fit)),
+        menu(Control::Action(Action::Isometric)),
+        menu(Control::Action(Action::Top)),
+        menu(Control::Action(Action::Front)),
+        menu(Control::Action(Action::Right)),
+    ],
+};
+
 const FILE_SECTION: Section = Section {
     name: "FILE",
     items: &[
@@ -279,12 +269,13 @@ const LAYOUT_FILE_SECTION: Section = Section {
 const ADD_SECTION: Section = Section {
     name: "ADD",
     items: &[
-        button(Control::Action(Action::AddLens)),
-        button(Control::Action(Action::AddMirror)),
-        button(Control::Action(Action::AddSource)),
-        button(Control::Action(Action::AddDetector)),
-        button(Control::Action(Action::AddIris)),
-        menu(Control::Action(Action::AddTube)),
+        button(Control::Action(Action::Add(Category::Lens))),
+        button(Control::Action(Action::Add(Category::Filters))),
+        button(Control::Action(Action::Add(Category::Source))),
+        button(Control::Action(Action::Add(Category::Mirror))),
+        button(Control::Action(Action::Add(Category::Detector))),
+        button(Control::Action(Action::Add(Category::Microscopy))),
+        button(Control::Action(Action::Add(Category::Mechanics))),
         menu(Control::Action(Action::Remove)),
     ],
 };
@@ -386,12 +377,9 @@ pub const WORKSPACES: [Workspace; 3] = [
                     },
                     Section {
                         name: "OUTPUT",
-                        items: &[
-                            button(command("export-placements")),
-                            button(command("embed")),
-                        ],
+                        items: &[button(command("embed")), menu(command("export-placements"))],
                     },
-                    VIEW_SECTION,
+                    LAYOUT_VIEW_SECTION,
                 ],
             },
             Tab {

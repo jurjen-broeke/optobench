@@ -3,6 +3,23 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.12.0 (2026-12-01)
+
+- M21i, the Layout ribbon's Add controls by category: Lens, Filters, Source, Mirror,
+  Detector, Microscopy and Mechanics, each with its types in a menu; the button adds the
+  type last used. A type asks for what it needs before it is placed: a lens its focal
+  length, diameter and glass (its radii are worked out), a source its wavelength and power,
+  a filter which imported curve or part of its class. Objectives, samples, ideal lenses,
+  curved mirrors, filters, beamsplitters and cubes can now be added in the window. The
+  Simulate workspace has the same menus.
+- Ideal filters: `coating = { pass_um = [[0.5, 0.54]], transmittance = 0.95, blocking_od = 6 }`,
+  typed bands instead of a real part's curve. Every result of a design with one names them
+  (`ideal_filters`). No file-format change: older versions refuse the coating.
+- In Properties, all six kinds of source, and changing the kind leaves a design that reads.
+  The `parts` command names a filter part's curve.
+- Fixed: the ribbon's section menus were cut off below it. In the Layout ribbon the standard
+  views and Export Placements are now in their sections' menus.
+
 ## 0.11.0 (2026-12-01)
 
 - M21b, filters and beamsplitters as elements (`kind = "filter"`, `"beamsplitter"`): flat

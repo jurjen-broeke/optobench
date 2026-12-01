@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod add;
 mod app;
 mod board;
 mod camera;

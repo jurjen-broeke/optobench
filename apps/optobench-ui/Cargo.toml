@@ -17,6 +17,7 @@ optobench-bridge.workspace = true
 optobench-analysis.workspace = true
 optobench-io.workspace = true
 optobench-materials.workspace = true
+optobench-trace.workspace = true
 serde_json.workspace = true
 egui.workspace = true
 eframe.workspace = true
@@ -30,4 +31,5 @@ name = "optobench-ui"
 path = "src/main.rs"
 
 [dev-dependencies]
+optobench-scene.workspace = true
 egui_kittest = { version = "0.37", features = ["eframe"] }  # MIT OR Apache-2.0; drives the window in tests

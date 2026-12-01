@@ -10,9 +10,10 @@ use egui::{
 };
 use serde_json::{Value, json};
 
+use crate::add::{Category, Class, Filling, Piece, Type};
 use crate::camera::Camera;
 use crate::document::Document;
-use crate::editors::{self, New};
+use crate::editors;
 use crate::theme::{Accent, DARK};
 use crate::viewport::{self, Request};
 use crate::workspaces::{Action, Control, Item, Layout, Section, Stage, WORKSPACES};
@@ -21,6 +22,8 @@ use crate::workspaces::{Action, Control, Item, Layout, Section, Stage, WORKSPACE
 pub(crate) enum Choice {
     /// A design to open, starting in this folder.
     Open { folder: Option<PathBuf> },
+    /// A curve or a set of them to import, starting in this folder.
+    Import { folder: Option<PathBuf> },
     /// Where to save a new design, starting in this folder with this name.
     Save {
         folder: Option<PathBuf>,
@@ -49,6 +52,10 @@ fn system_chooser() -> Chooser {
                 .set_title("Open a design")
                 .add_filter("optobench design", &["optobench"])
                 .pick_file(),
+            Choice::Import { folder } => start(rfd::FileDialog::new(), folder)
+                .set_title("Import a curve")
+                .add_filter("curves", &["csv", "txt", "tsv", "xlsx", "zip"])
+                .pick_file(),
             Choice::Save { folder, name } => start(rfd::FileDialog::new(), folder)
                 .set_title("Save the new layout as")
                 .add_filter("optobench design", &["optobench"])
@@ -59,6 +66,305 @@ fn system_chooser() -> Chooser {
                 .pick_folder(),
         }
     })
+}
+
+/// What is asked before an item is placed, and what it has been answered.
+struct AddForm {
+    kind: Type,
+    answers: crate::add::Answers,
+    filling: Filling,
+    /// Whether a filter is an ideal one, from the answers.
+    ideal: bool,
+    search: String,
+    /// Library parts to choose from.
+    parts: Vec<Value>,
+    /// Filters to choose from.
+    filters: Vec<FilterChoice>,
+    /// Imported sets to fill a cube from; the one chosen (`cube-set`'s result), and what is
+    /// picked of it where it has several.
+    sets: Vec<String>,
+    set: Option<Value>,
+    picks: std::collections::BTreeMap<String, String>,
+    error: Option<String>,
+}
+
+impl AddForm {
+    /// The names a chosen set offers for an optic it has several of.
+    fn offered(&self, optic: &str) -> Vec<String> {
+        let set = self.set.as_ref().unwrap_or(&Value::Null);
+        set[format!("{optic}s")]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The optics of a chosen set still to be picked from.
+    fn choices(&self) -> Vec<String> {
+        self.set
+            .as_ref()
+            .and_then(|s| s["choose"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Whether a cube can be placed: no set, or one with everything picked and something
+    /// in it.
+    fn cube_ready(&self) -> bool {
+        self.set.is_none()
+            || (self.choices().iter().all(|c| self.picks.contains_key(c))
+                && matches!(self.cube(), Filling::Cube(c) if c.as_object().is_some_and(|o| !o.is_empty())))
+    }
+
+    /// What fills a cube: the set's optics and the picks, or nothing (the ideal set).
+    fn cube(&self) -> Filling {
+        let Some(set) = &self.set else {
+            return Filling::Answers;
+        };
+        let mut cube = set["cube"].clone();
+        for (optic, curve) in &self.picks {
+            cube[optic.as_str()] = json!({ "curve": curve });
+        }
+        Filling::Cube(cube)
+    }
+}
+
+/// An imported filter to choose: a curve or a library part, its class and a few points of
+/// its transmittance (nm, T) to draw.
+#[derive(Debug, Clone)]
+struct FilterChoice {
+    name: String,
+    part: bool,
+    class: Class,
+    points: Vec<(f64, f64)>,
+}
+
+/// A curve's transmittance over 350 to 900 nm, as far as it goes there, at 100 points.
+fn preview(curve: &optobench_trace::coating::CoatingCurve) -> Vec<(f64, f64)> {
+    let (low, high) = curve.range();
+    let (low, high) = (low.max(0.35), high.min(0.9));
+    (0..100)
+        .filter_map(|k| {
+            let w = low + (high - low) * f64::from(k) / 99.0;
+            Some((w * 1e3, curve.at(w).ok()?.1))
+        })
+        .collect()
+}
+
+/// A small drawing of a transmittance curve, 350 to 900 nm, 0 to 1.
+fn sparkline(ui: &mut egui::Ui, points: &[(f64, f64)]) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(90.0, 22.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), DARK.hover);
+    let line: Vec<egui::Pos2> = points
+        .iter()
+        .map(|(w, t)| {
+            egui::pos2(
+                rect.left() + rect.width() * ((w - 350.0) / 550.0) as f32,
+                rect.bottom() - 2.0 - (rect.height() - 4.0) * *t as f32,
+            )
+        })
+        .collect();
+    if line.len() > 1 {
+        ui.painter().add(egui::Shape::line(
+            line,
+            egui::Stroke::new(1.2, Color32::from_rgb(120, 205, 240)),
+        ));
+    }
+}
+
+/// The filters of a class to choose from, then those not clear from their curves; true
+/// when one was clicked (then the form's filling).
+fn filter_list(ui: &mut egui::Ui, form: &mut AddForm, class: Class) -> bool {
+    let mut chosen = None;
+    let of = |wanted: Class| -> Vec<FilterChoice> {
+        form.filters
+            .iter()
+            .filter(|f| f.class == wanted)
+            .cloned()
+            .collect()
+    };
+    let (own, unclear) = (of(class), of(Class::Unclear));
+    if own.is_empty() {
+        ui.label(format!(
+            "No imported filter is a {} yet",
+            form.kind.name().to_lowercase()
+        ));
+    }
+    ui.add(egui::TextEdit::singleline(&mut form.search).hint_text("search"));
+    let search = form.search.to_lowercase();
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .show(ui, |ui| {
+            for (heading, list) in [(None, own), (Some("Not clear from their curves"), unclear)] {
+                if list.is_empty() {
+                    continue;
+                }
+                if let Some(heading) = heading {
+                    ui.label(RichText::new(heading).color(DARK.text_dim).size(11.0));
+                }
+                for f in list {
+                    if !f.name.to_lowercase().contains(&search) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        sparkline(ui, &f.points);
+                        if ui.button(&f.name).clicked() {
+                            chosen = Some(if f.part {
+                                Filling::Part(f.name.clone())
+                            } else {
+                                Filling::Curve(f.name.clone())
+                            });
+                        }
+                    });
+                }
+            }
+        });
+    match chosen {
+        Some(filling) => {
+            form.filling = filling;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The library parts to choose from; true when one was clicked.
+fn part_list(ui: &mut egui::Ui, form: &mut AddForm) -> bool {
+    if form.parts.is_empty() {
+        ui.label(
+            RichText::new(
+                "None yet: drop a lens's STEP file, or a part file, on the window to add one",
+            )
+            .color(DARK.text_dim),
+        );
+        return false;
+    }
+    let mut chosen = None;
+    ui.add(egui::TextEdit::singleline(&mut form.search).hint_text("search"));
+    let search = form.search.to_lowercase();
+    egui::ScrollArea::vertical()
+        .max_height(260.0)
+        .show(ui, |ui| {
+            for p in &form.parts {
+                let key = p["key"].as_str().unwrap_or("?");
+                if !key.to_lowercase().contains(&search) {
+                    continue;
+                }
+                let glass = p["glass"].as_array().cloned().unwrap_or_default();
+                let air = glass.iter().filter(|g| *g == "standard-air").count();
+                let what = match (form.kind, glass.len() - air, air > 0) {
+                    (Type::LibraryMirror, _, _) => "mirror".to_owned(),
+                    (_, 1, _) => "singlet".to_owned(),
+                    (_, 2, false) => "cemented doublet".to_owned(),
+                    (_, 2, true) => "air-spaced doublet".to_owned(),
+                    (_, 3, false) => "cemented triplet".to_owned(),
+                    (_, n, _) => format!("{n} glasses"),
+                };
+                let size = p["diameter_mm"]
+                    .as_f64()
+                    .map_or(String::new(), |d| format!(" · Ø{d}"));
+                if ui
+                    .button(key)
+                    .on_hover_text(p["source"].as_str().unwrap_or(""))
+                    .clicked()
+                {
+                    chosen = Some(key.to_owned());
+                }
+                ui.label(
+                    RichText::new(format!("{what}{size}"))
+                        .color(DARK.text_dim)
+                        .size(11.0),
+                );
+            }
+        });
+    match chosen {
+        Some(key) => {
+            form.filling = Filling::Part(key);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A cube's set to choose, and what to pick of it; the set clicked, if one was.
+fn cube_choices(ui: &mut egui::Ui, form: &mut AddForm) -> Option<String> {
+    let mut clicked = None;
+    let now = form
+        .set
+        .as_ref()
+        .and_then(|s| s["set"].as_str())
+        .map(str::to_owned);
+    ui.label("Filled from");
+    if ui
+        .radio(
+            now.is_none(),
+            "an ideal set (450–490, edge 500, 510–540 nm)",
+        )
+        .clicked()
+    {
+        form.set = None;
+    }
+    for set in &form.sets {
+        if ui.radio(now.as_ref() == Some(set), set).clicked() {
+            clicked = Some(set.clone());
+        }
+    }
+    if form.sets.is_empty() {
+        ui.label(
+            RichText::new("No set imported yet: drop a vendor's ZIP of curves on the window")
+                .color(DARK.text_dim)
+                .size(11.0),
+        );
+    }
+    for optic in form.choices() {
+        let names = form.offered(&optic);
+        ui.horizontal(|ui| {
+            ui.label(&optic);
+            let pick = form.picks.get(&optic).cloned();
+            egui::ComboBox::from_id_salt(("cube", &optic))
+                .selected_text(pick.as_deref().unwrap_or("choose"))
+                .show_ui(ui, |ui| {
+                    for name in &names {
+                        if ui
+                            .selectable_label(pick.as_ref() == Some(name), name)
+                            .clicked()
+                        {
+                            form.picks.insert(optic.clone(), name.clone());
+                        }
+                    }
+                });
+        });
+    }
+    clicked
+}
+
+/// A category's types as a menu; the one chosen, if one was.
+fn type_menu(ui: &mut egui::Ui, category: Category, design: &Value) -> Option<Type> {
+    let layout = design["layout"].as_str().unwrap_or("");
+    let mut chosen = None;
+    for kind in category.types() {
+        let fits = kind.fits(layout);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
+            crate::icons::draw(ui.painter(), rect, kind.icon(), fits);
+            if ui
+                .add_enabled(fits, egui::Button::new(kind.name()).frame(false))
+                .on_hover_text(kind.help())
+                .on_disabled_hover_text(kind.help())
+                .clicked()
+            {
+                chosen = Some(kind);
+                ui.close();
+            }
+        });
+        ui.label(RichText::new(kind.help()).color(DARK.text_dim).size(10.0));
+    }
+    chosen
 }
 
 /// The application.
@@ -106,10 +412,14 @@ pub struct App {
     graph_choice: Vec<&'static str>,
     /// New's chooser is open: planar, or a table with this pitch (mm).
     new_dialog: Option<f64>,
-    /// A new item waiting for a hole to be clicked, with the library part it is.
-    placing: Option<(New, Option<String>)>,
-    /// The Lens chooser is open: its search text and the library's lenses.
-    lens_chooser: Option<(String, Vec<Value>)>,
+    /// A new item waiting for a hole to be clicked.
+    placing: Option<Piece>,
+    /// What is asked before an item is placed, while it is asked.
+    add_form: Option<AddForm>,
+    /// The type each category added last.
+    last_types: std::collections::BTreeMap<Category, Type>,
+    /// The imported filters with their classes, and the list they were made from.
+    filter_choices: Option<(Value, Vec<FilterChoice>)>,
     /// A lens's STEP file dropped on the window: its prescription and what is typed to
     /// make it a library part.
     lens_import: Option<LensImport>,
@@ -137,14 +447,26 @@ struct LensImport {
 
 /// Where in the design file an item of the view is written: its table and the entry.
 fn entry_of(design: &Value, id: &str) -> Option<(String, Value, usize)> {
-    for table in ["element", "detector", "proxy", "source"] {
+    for table in ["element", "detector", "proxy", "source", "cube"] {
         if let Some(list) = design[table].as_array() {
             if let Some((i, e)) = list.iter().enumerate().find(|(_, e)| e["id"] == id) {
                 return Some((table.to_owned(), e.clone(), i));
             }
         }
     }
-    None
+    // A cube's own optics are its entry's.
+    let cubes = design["cube"].as_array()?;
+    cubes
+        .iter()
+        .enumerate()
+        .find(|(_, c)| {
+            c["id"].as_str().is_some_and(|cube| {
+                optobench_io::cubes::OPTICS
+                    .iter()
+                    .any(|o| !c[*o].is_null() && id == format!("{cube}_{o}"))
+            })
+        })
+        .map(|(i, c)| ("cube".to_owned(), c.clone(), i))
 }
 
 /// Where the scene placed an item or source of this id (mm).
@@ -186,7 +508,11 @@ fn movable(
         (None, Some((t, id))) if t == "source" => id.clone(),
         _ => return None,
     };
-    let (_, entry, _) = entry_of(&scene.design, &id)?;
+    let (table, entry, _) = entry_of(&scene.design, &id)?;
+    // A cube's ports turn with it: not by the handles yet (M21h).
+    if table == "cube" {
+        return None;
+    }
     let group = entry["group"].as_str().map(str::to_owned);
     let ids: Vec<String> = match &group {
         None => vec![id.clone()],
@@ -322,7 +648,9 @@ impl App {
             graph_choice: vec!["spot"],
             new_dialog: None,
             placing: None,
-            lens_chooser: None,
+            add_form: None,
+            last_types: Default::default(),
+            filter_choices: None,
             lens_import: None,
             library_mounts: None,
             live: None,
@@ -340,6 +668,13 @@ impl App {
         }
         if std::env::var_os("OPTOBENCH_UI_MOVE").is_some() {
             app.move_on = true;
+        }
+        // A type's form open, by its name (screenshots).
+        if let Some(kind) = std::env::var("OPTOBENCH_UI_ADD")
+            .ok()
+            .and_then(|name| Type::ALL.into_iter().find(|t| t.name() == name))
+        {
+            app.begin_adding(kind);
         }
         if let Some(stage) = std::env::var("OPTOBENCH_UI_STAGE")
             .ok()
@@ -439,21 +774,7 @@ impl App {
                         self.apply(vec![op]);
                     }
                 }
-                Action::AddLens => {
-                    let lenses = self
-                        .quick("parts", json!({}))
-                        .and_then(|v| v["parts"].as_array().cloned())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|p| p["type"] == "lens")
-                        .collect();
-                    self.lens_chooser = Some((String::new(), lenses));
-                }
-                Action::AddMirror => self.start_adding(New::Mirror),
-                Action::AddSource => self.start_adding(New::Source),
-                Action::AddDetector => self.start_adding(New::Detector),
-                Action::AddIris => self.start_adding(New::Iris),
-                Action::AddTube => self.start_adding(New::Tube),
+                Action::Add(category) => self.begin_adding(self.last_type(category)),
                 Action::TagLens | Action::TagMirror => {
                     if let Ok(op) = self.tagging(action == Action::TagMirror) {
                         self.apply(vec![op]);
@@ -623,22 +944,292 @@ impl App {
             .map(|s| &s.design)
     }
 
-    /// Adds a new item: on a table layout it waits for a hole to be clicked (or Enter),
-    /// on a planar layout it goes after the last item at once.
-    fn start_adding(&mut self, new: New) {
-        self.start_adding_part(new, None);
+    /// The type a category's button adds: the one it added last, else its first.
+    fn last_type(&self, category: Category) -> Type {
+        self.last_types
+            .get(&category)
+            .copied()
+            .unwrap_or_else(|| category.types()[0])
     }
 
-    /// As `start_adding`, a lens from the parts library when `library` names it.
-    fn start_adding_part(&mut self, new: New, library: Option<String>) {
+    /// Adds an item of a type: what it asks for first, if it asks anything.
+    fn begin_adding(&mut self, kind: Type) {
+        self.last_types.insert(kind.category(), kind);
+        self.end_move();
+        self.placing = None;
+        let mut form = AddForm {
+            kind,
+            answers: crate::add::starting(kind),
+            filling: Filling::Answers,
+            ideal: false,
+            search: String::new(),
+            parts: Vec::new(),
+            filters: Vec::new(),
+            sets: Vec::new(),
+            set: None,
+            picks: Default::default(),
+            error: None,
+        };
+        let library = match kind {
+            Type::LibraryLens => Some("lens"),
+            Type::LibraryMirror => Some("mirror"),
+            _ => None,
+        };
+        if let Some(part_type) = library {
+            form.parts = self.parts_of(part_type);
+        } else if kind.class().is_some() {
+            form.filters = self.filters();
+        } else if kind == Type::Cube {
+            form.sets = self.sets();
+        } else if kind.questions().is_empty() {
+            match self.make(&form) {
+                Ok(piece) => self.start_placing(piece),
+                Err(why) => self.notice = Some((true, why)),
+            }
+            return;
+        }
+        self.add_form = Some(form);
+    }
+
+    /// The piece a form makes.
+    fn make(&self, form: &AddForm) -> Result<Piece, String> {
+        let wavelength = self
+            .design()
+            .and_then(|d| {
+                let source = &d["source"][0];
+                source["spectrum"][0][0]
+                    .as_f64()
+                    .or_else(|| source["wavelength_um"].as_f64())
+            })
+            .unwrap_or(0.587_56);
+        let root = self.data_root();
+        let index = |name: &str| {
+            optobench_io::store::material(root.as_deref(), name)
+                .ok()?
+                .material()
+                .refractive_index(wavelength)
+                .ok()
+        };
+        crate::add::piece(form.kind, &form.answers, &form.filling, &index)
+    }
+
+    /// Where imported data is.
+    fn data_root(&self) -> Option<PathBuf> {
+        match self.data_directory.trim() {
+            "" => optobench_io::store::default_data_directory(),
+            d => Some(PathBuf::from(d)),
+        }
+    }
+
+    /// Places a piece: on a table layout where a hole is clicked (or Enter), on a planar
+    /// one after the last item at once.
+    fn start_placing(&mut self, piece: Piece) {
         if self.design().is_some_and(|d| d["layout"] == "table") {
-            self.end_move();
-            self.placing = Some((new, library));
+            self.placing = Some(piece);
         } else if let Some(op) = self
             .design()
-            .and_then(|d| editors::add_at(d, new, None, library.as_deref()))
+            .and_then(|d| crate::add::operation(d, &piece, None))
         {
             self.apply(vec![op]);
+        }
+    }
+
+    /// The parts library's parts of a type.
+    fn parts_of(&mut self, part_type: &str) -> Vec<Value> {
+        self.quick("parts", json!({}))
+            .and_then(|v| v["parts"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p["type"] == part_type)
+            .collect()
+    }
+
+    /// The names of the imported filter sets.
+    fn sets(&mut self) -> Vec<String> {
+        let curves = self.quick("curves", json!({})).unwrap_or(Value::Null);
+        let mut sets: Vec<String> = curves["curves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["sets"].as_array().cloned().unwrap_or_default())
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect();
+        sets.sort();
+        sets.dedup();
+        sets
+    }
+
+    /// The imported filters (curves, and library parts with one), classed; worked out once
+    /// for as long as the library stays the same.
+    fn filters(&mut self) -> Vec<FilterChoice> {
+        let curves = self.quick("curves", json!({})).unwrap_or(Value::Null);
+        let parts = self.parts_of("filter");
+        let listed = json!([curves, parts]);
+        if let Some((from, choices)) = &self.filter_choices {
+            if *from == listed {
+                return choices.clone();
+            }
+        }
+        let root = self.data_root();
+        let mut choices: Vec<FilterChoice> = Vec::new();
+        for c in curves["curves"].as_array().into_iter().flatten() {
+            let Some(name) = c["name"].as_str() else {
+                continue;
+            };
+            if c["kind"].as_str().is_some_and(|k| k != "filter") {
+                continue;
+            }
+            let mut parameters = json!({ "name": name });
+            if let (Some(p), Some(d)) = (
+                parameters.as_object_mut(),
+                self.data_parameter().as_object(),
+            ) {
+                p.extend(d.clone());
+            }
+            // A curve that cannot be classed is listed as unclear, not left out.
+            let class = optobench_commands::Registry::standard()
+                .run("curve-properties", &parameters)
+                .map_or(Class::Unclear, |p| {
+                    Class::of(
+                        p["class"].as_str().unwrap_or(""),
+                        p["bands"].as_array().map_or(0, Vec::len),
+                        c["angle_of_incidence_deg"].as_f64(),
+                    )
+                });
+            let points = root
+                .as_deref()
+                .and_then(|r| optobench_io::curves::load(r, name).ok())
+                .map(|curve| preview(&curve))
+                .unwrap_or_default();
+            choices.push(FilterChoice {
+                name: name.to_owned(),
+                part: false,
+                class,
+                points,
+            });
+        }
+        for p in &parts {
+            let Some(key) = p["key"].as_str() else {
+                continue;
+            };
+            let own = p["curve"]
+                .as_str()
+                .and_then(|c| choices.iter().find(|f| !f.part && f.name == c));
+            choices.push(FilterChoice {
+                name: key.to_owned(),
+                part: true,
+                class: own.map_or(Class::Unclear, |f| f.class),
+                points: own.map(|f| f.points.clone()).unwrap_or_default(),
+            });
+        }
+        self.filter_choices = Some((listed, choices.clone()));
+        choices
+    }
+
+    /// What is asked before an item is placed.
+    fn add_form(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.add_form.take() else {
+            return;
+        };
+        let (mut open, mut place, mut import) = (true, false, false);
+        let mut set_chosen: Option<String> = None;
+        egui::Window::new(form.kind.name())
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(form.kind.help()).color(DARK.text_dim));
+                ui.add_space(4.0);
+                if let Some(class) = form.kind.class() {
+                    place |= filter_list(ui, &mut form, class);
+                    if ui.button("Import a curve…").clicked() {
+                        import = true;
+                    }
+                    ui.separator();
+                    let ideal = if form.kind == Type::Neutral {
+                        "By its optical density"
+                    } else {
+                        "An ideal filter instead"
+                    };
+                    ui.checkbox(&mut form.ideal, ideal).on_hover_text(
+                        "From the values typed, not a real part: results say that it is ideal",
+                    );
+                    if !form.ideal {
+                        return;
+                    }
+                }
+                if matches!(form.kind, Type::LibraryLens | Type::LibraryMirror) {
+                    place |= part_list(ui, &mut form);
+                    return;
+                }
+                if form.kind == Type::Cube {
+                    set_chosen = cube_choices(ui, &mut form);
+                } else {
+                    egui::Grid::new("add-form")
+                        .num_columns(3)
+                        .spacing([10.0, 4.0])
+                        .show(ui, |ui| {
+                            for q in form.kind.questions() {
+                                ui.label(q.label).on_hover_text(q.help);
+                                let answer = form.answers.entry(q.key.to_owned()).or_default();
+                                if q.choices.is_empty() {
+                                    ui.add(
+                                        egui::TextEdit::singleline(answer)
+                                            .desired_width(150.0)
+                                            .id_salt(q.key),
+                                    )
+                                    .on_hover_text(q.help);
+                                } else {
+                                    egui::ComboBox::from_id_salt(q.key)
+                                        .selected_text(answer.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for c in q.choices {
+                                                ui.selectable_value(answer, (*c).to_owned(), *c);
+                                            }
+                                        });
+                                }
+                                ui.label(RichText::new(q.unit).color(DARK.text_dim).size(11.0));
+                                ui.end_row();
+                            }
+                        });
+                }
+                if let Some(why) = &form.error {
+                    ui.label(RichText::new(why).color(Color32::from_rgb(235, 110, 90)));
+                }
+                ui.add_space(4.0);
+                let ready = form.kind != Type::Cube || form.cube_ready();
+                if ui.add_enabled(ready, egui::Button::new("Place")).clicked() {
+                    place = true;
+                    form.filling = if form.kind == Type::Cube {
+                        form.cube()
+                    } else {
+                        Filling::Answers
+                    };
+                }
+            });
+        if let Some(set) = set_chosen {
+            form.picks.clear();
+            form.set = self.quick("cube-set", json!({ "set": set }));
+        }
+        if import {
+            let folder = self.folder();
+            if let Some(path) = (self.chooser)(Choice::Import { folder }) {
+                self.dropped(path);
+                form.filters = self.filters();
+            }
+        }
+        if place {
+            match self.make(&form) {
+                Ok(piece) => {
+                    self.start_placing(piece);
+                    return;
+                }
+                Err(why) => form.error = Some(why),
+            }
+        }
+        if open {
+            self.add_form = Some(form);
         }
     }
 
@@ -696,79 +1287,6 @@ impl App {
         let scene = self.doc.as_ref()?.scene.as_ref()?;
         let item = scene.items.get(self.selected?)?;
         (item.kind == "detector").then(|| item.id.clone())
-    }
-
-    /// Lens: a singlet (its shape and focal length set in Properties), or a lens of the
-    /// parts library (singlets, cemented and air-spaced doublets, triplets).
-    fn lens_chooser(&mut self, ctx: &egui::Context) {
-        let Some((mut search, lenses)) = self.lens_chooser.take() else {
-            return;
-        };
-        let mut open = true;
-        let mut chosen: Option<Option<String>> = None;
-        egui::Window::new("Lens")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                if ui
-                    .button("Singlet")
-                    .on_hover_text("A biconvex singlet: set its shape and focal length in Properties")
-                    .clicked()
-                {
-                    chosen = Some(None);
-                }
-                ui.separator();
-                ui.label(RichText::new("From the parts library").strong());
-                if lenses.is_empty() {
-                    ui.label(
-                        RichText::new("No lenses yet: drop a lens's STEP file (or a part file) on the window to add one")
-                            .color(DARK.text_dim),
-                    );
-                } else {
-                    ui.add(egui::TextEdit::singleline(&mut search).hint_text("search"));
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for p in &lenses {
-                            let key = p["key"].as_str().unwrap_or("?");
-                            if !search.is_empty()
-                                && !key.to_lowercase().contains(&search.to_lowercase())
-                            {
-                                continue;
-                            }
-                            let glass = p["glass"].as_array().cloned().unwrap_or_default();
-                            let air = glass.iter().filter(|g| *g == "standard-air").count();
-                            let what = match (glass.len() - air, air > 0) {
-                                (1, _) => "singlet".to_owned(),
-                                (2, false) => "cemented doublet".to_owned(),
-                                (2, true) => "air-spaced doublet".to_owned(),
-                                (3, false) => "cemented triplet".to_owned(),
-                                (n, _) => format!("{n} glasses"),
-                            };
-                            let size = p["diameter_mm"]
-                                .as_f64()
-                                .map_or(String::new(), |d| format!(" · Ø{d}"));
-                            if ui
-                                .button(key)
-                                .on_hover_text(p["source"].as_str().unwrap_or(""))
-                                .clicked()
-                            {
-                                chosen = Some(Some(key.to_owned()));
-                            }
-                            ui.label(
-                                RichText::new(format!("{what}{size}"))
-                                    .color(DARK.text_dim)
-                                    .size(11.0),
-                            );
-                        }
-                    });
-                }
-            });
-        match chosen {
-            Some(library) => self.start_adding_part(New::Lens, library),
-            None if open => self.lens_chooser = Some((search, lenses)),
-            None => {}
-        }
     }
 
     /// A lens's STEP file dropped: what was found, and the vendor, part number, spec
@@ -932,8 +1450,8 @@ impl App {
             .as_ref()?
             .items
             .get(self.selected?)?;
-        let (table, _, _) = entry_of(design, &item.id)?;
-        Some(json!({ "op": "remove", "table": table, "id": item.id }))
+        let (table, entry, _) = entry_of(design, &item.id)?;
+        Some(json!({ "op": "remove", "table": table, "id": entry["id"] }))
     }
 
     /// The operation that tags the selected CAD body, or why it cannot.
@@ -1258,14 +1776,15 @@ impl App {
                 .removal()
                 .map(|_| ())
                 .ok_or_else(|| "select an item of the design".into()),
-            Control::Action(
-                Action::AddLens
-                | Action::AddMirror
-                | Action::AddSource
-                | Action::AddDetector
-                | Action::AddIris
-                | Action::AddTube,
-            ) => layout(),
+            Control::Action(Action::Add(category)) => layout().and_then(|()| {
+                let layout = self.design().and_then(|d| d["layout"].as_str());
+                let kind = self.last_type(category);
+                if kind.fits(layout.unwrap_or("")) {
+                    Ok(())
+                } else {
+                    Err(format!("{}: for table layouts", kind.name()))
+                }
+            }),
             Control::Action(Action::ApplyLive) => match (&self.live, &self.doc) {
                 (None, _) => {
                     Err("turn Live on first: it writes into the design open in SolidCraft".into())
@@ -1483,7 +2002,16 @@ impl App {
                 self.accent().soft,
             );
         }
-        crate::icons::draw(ui.painter(), icon_rect, &Self::icon(item.control), enabled);
+        // A category shows the type it adds.
+        let icon = match item.control {
+            Control::Action(Action::Add(category)) => self
+                .last_types
+                .get(&category)
+                .map_or(category.icon(), |t| t.icon())
+                .to_owned(),
+            other => Self::icon(other),
+        };
+        crate::icons::draw(ui.painter(), icon_rect, &icon, enabled);
         ui.painter().text(
             rect.center_bottom() - Vec2::new(0.0, 9.0),
             egui::Align2::CENTER_CENTER,
@@ -1494,12 +2022,56 @@ impl App {
         // Named for screen readers (and the interface tests).
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
+        let summary = match item.control {
+            Control::Action(Action::Add(category)) => {
+                let kind = self.last_type(category);
+                format!(
+                    "{}: {}. The arrow has the other types",
+                    kind.name(),
+                    kind.help()
+                )
+            }
+            other => Self::summary(other),
+        };
         let response = match &available {
-            Ok(()) => response.on_hover_text(Self::summary(item.control)),
-            Err(why) => response.on_hover_text(format!("{}: {why}", Self::summary(item.control))),
+            Ok(()) => response.on_hover_text(summary),
+            Err(why) => response.on_hover_text(format!("{summary}: {why}")),
         };
         if response.clicked() && enabled {
             self.activate(item.control);
+        }
+        if let Control::Action(Action::Add(category)) = item.control {
+            self.type_arrow(ui, rect, category);
+        }
+    }
+
+    /// The arrow at a category button's corner, and the menu of its types.
+    fn type_arrow(&mut self, ui: &mut egui::Ui, button: egui::Rect, category: Category) {
+        let Some(design) = self.design().filter(|d| d["layout"].is_string()).cloned() else {
+            return;
+        };
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(button.right() - 18.0, button.top()),
+            egui::pos2(button.right(), button.top() + 36.0),
+        );
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("types", category.name())),
+            Sense::click(),
+        );
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(DARK.radius_sm), DARK.hover);
+        }
+        chevron(ui.painter(), rect.center(), DARK.text);
+        let name = format!("{} types", category.name());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+        let mut chosen = None;
+        egui::Popup::menu(&response).show(|ui| {
+            chosen = type_menu(ui, category, &design);
+        });
+        if let Some(kind) = chosen {
+            self.begin_adding(kind);
         }
     }
 
@@ -2029,22 +2601,36 @@ impl App {
         };
         let layout = design["layout"].is_string();
         let mut operations = Vec::new();
-        let mut add = |ui: &mut egui::Ui, label: &str, new: New| {
-            if layout && ui.button(label).clicked() {
-                operations.extend(editors::add(&design, new));
+        let mut begin = None;
+        let mut add = |ui: &mut egui::Ui, categories: &[Category]| {
+            if !layout {
+                return;
             }
+            ui.horizontal_wrapped(|ui| {
+                for category in categories {
+                    ui.menu_button(format!("Add {}", category.name().to_lowercase()), |ui| {
+                        begin = begin.or(type_menu(ui, *category, &design));
+                    });
+                }
+            });
         };
         match stage {
             0 => {
-                add(ui, "Add source", New::Source);
+                add(ui, &[Category::Source]);
                 let more = self.table_editor(ui, "source", "Sources");
                 operations.extend(more);
             }
             1 => {
-                ui.horizontal(|ui| {
-                    add(ui, "Add lens", New::Lens);
-                    add(ui, "Add mirror", New::Mirror);
-                });
+                add(
+                    ui,
+                    &[
+                        Category::Lens,
+                        Category::Filters,
+                        Category::Mirror,
+                        Category::Microscopy,
+                        Category::Mechanics,
+                    ],
+                );
                 if !layout {
                     ui.label(
                         RichText::new("Tag CAD bodies as lenses or mirrors in the CAD workspace")
@@ -2055,7 +2641,7 @@ impl App {
                 operations.extend(more);
             }
             2 => {
-                add(ui, "Add detector", New::Detector);
+                add(ui, &[Category::Detector]);
                 let more = self.table_editor(ui, "detector", "Detectors");
                 operations.extend(more);
                 ui.separator();
@@ -2099,6 +2685,9 @@ impl App {
                 ui.label(RichText::new("Runs").strong());
                 self.runs_table(ui, 12);
             }
+        }
+        if let Some(kind) = begin {
+            self.begin_adding(kind);
         }
         operations
     }
@@ -2763,7 +3352,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(DARK.app_bar))
             .show(ui, |ui| self.app_bar(ui));
         egui::Panel::top("ribbon")
-            .exact_size(100.0)
+            .exact_size(122.0)
             .frame(
                 Frame::new()
                     .fill(DARK.panel)
@@ -2837,18 +3426,10 @@ impl eframe::App for App {
                     .and_then(|d| d.scene.as_ref())
                     .and_then(|s| crate::board::Board::of(&s.design, s));
                 self.view.show_board = self.show_board;
-                self.view.placing = self.placing.clone().and_then(|(new, part)| {
+                self.view.placing = self.placing.clone().and_then(|piece| {
                     let design = self.design()?;
                     Some(viewport::Placing {
-                        what: match (new, part) {
-                            (New::Lens, Some(key)) => key,
-                            (New::Lens, None) => "Lens".into(),
-                            (New::Mirror, _) => "Mirror".into(),
-                            (New::Source, _) => "Source".into(),
-                            (New::Detector, _) => "Detector".into(),
-                            (New::Iris, _) => "Iris".into(),
-                            (New::Tube, _) => "Tube".into(),
-                        },
+                        what: piece.what,
                         height: editors::new_height(design),
                         pitch: design["table"]["pitch"].as_f64()?,
                     })
@@ -2919,10 +3500,10 @@ impl eframe::App for App {
                 }
                 Request::MoveCancel => self.end_move(),
                 Request::Place(hole) => {
-                    if let Some((new, part)) = self.placing.take() {
+                    if let Some(piece) = self.placing.take() {
                         if let Some(op) = self
                             .design()
-                            .and_then(|d| editors::add_at(d, new, hole, part.as_deref()))
+                            .and_then(|d| crate::add::operation(d, &piece, hole))
                         {
                             self.apply(vec![op]);
                         }
@@ -2935,7 +3516,7 @@ impl eframe::App for App {
         self.licence_dialog(&ctx);
         self.graph_dialog(&ctx);
         self.new_dialog(&ctx);
-        self.lens_chooser(&ctx);
+        self.add_form(&ctx);
         self.confirm_write_window(&ctx);
         self.lens_import_dialog(&ctx);
         self.screenshot(&ctx);
@@ -3216,6 +3797,7 @@ mod exit {
         );
         // Source waits for a hole; Enter puts it where Add always did (hole (0, 0)).
         click(&mut h, "Source");
+        click(&mut h, "Place");
         h.key_press(egui::Key::Enter);
         h.step();
         settle(&mut h);
@@ -3263,7 +3845,8 @@ mod exit {
         }
         click(&mut h, "Import");
         assert!(h.state().lens_import.is_none(), "{:?}", h.state().notice);
-        click(&mut h, "Lens");
+        click(&mut h, "Lens types");
+        click(&mut h, "Lens from the library");
         click(&mut h, "example/PC-30");
         h.key_press(egui::Key::Enter);
         h.step();
@@ -3271,9 +3854,9 @@ mod exit {
         let text = std::fs::read_to_string(&path).expect("written");
         assert!(text.contains("library = \"example/PC-30\""), "{text}");
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));
-        // Escape places nothing.
+        // Escape places nothing. (The button adds the type last used: from the library.)
         click(&mut h, "Lens");
-        click(&mut h, "Singlet");
+        click(&mut h, "example/PC-30");
         h.key_press(egui::Key::Escape);
         h.step();
         settle(&mut h);
@@ -3288,10 +3871,137 @@ mod exit {
     }
 
     #[test]
+    fn a_category_holds_its_types_and_remembers_the_last() {
+        let dir = scratch("categories");
+        let path = dir.join("bench.optobench");
+        // Two made-up filters in the library: a bandpass (0°) and a longpass.
+        let import = |name: &str, rows: &str| {
+            let file = dir.join(format!("{name}.csv"));
+            std::fs::write(
+                &file,
+                format!("Wavelength (nm),Transmission (0 to 1)\n{rows}"),
+            )
+            .expect("written");
+            optobench_commands::Registry::standard()
+                .run(
+                    "import-curve",
+                    &json!({ "path": file.to_string_lossy(), "name": name, "source": "made up",
+                             "angle_of_incidence_deg": 0, "data_directory": dir.to_string_lossy() }),
+                )
+                .expect("imported");
+        };
+        import(
+            "band",
+            "340,1e-5\n499,1e-5\n500,0.9\n540,0.9\n541,1e-5\n910,1e-5\n",
+        );
+        import("long", "340,1e-5\n599,1e-5\n600,0.9\n910,0.9\n");
+        let mut h = window(None, &dir);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        h.state_mut().chooser = answer(&path);
+        click(&mut h, "New");
+        click(&mut h, "Table");
+        let written = || std::fs::read_to_string(&path).expect("written");
+        let place = |h: &mut Harness<'static, App>| {
+            h.key_press(egui::Key::Enter);
+            h.step();
+            settle(h);
+        };
+        // A Gaussian source from the arrow's menu; then the button adds that type.
+        click(&mut h, "Source types");
+        click(&mut h, "Gaussian beam");
+        click(&mut h, "Place");
+        place(&mut h);
+        assert!(written().contains("kind = \"gaussian\""), "{}", written());
+        click(&mut h, "Source");
+        click(&mut h, "Place");
+        place(&mut h);
+        assert_eq!(written().matches("kind = \"gaussian\"").count(), 2);
+        // A bandpass: the list has the bandpass and not the longpass.
+        click(&mut h, "Filters types");
+        click(&mut h, "Bandpass");
+        assert!(h.query_by_label("long").is_none());
+        click(&mut h, "band");
+        place(&mut h);
+        assert!(written().contains("curve = \"band\""), "{}", written());
+        // No notch is imported: said, with the import, and an ideal one instead.
+        click(&mut h, "Filters types");
+        click(&mut h, "Notch");
+        assert!(
+            h.query_by_label("No imported filter is a notch yet")
+                .is_some()
+        );
+        assert!(h.query_by_label("Import a curve…").is_some());
+        assert!(h.query_by_label("Place").is_none());
+        click(&mut h, "An ideal filter instead");
+        click(&mut h, "Place");
+        place(&mut h);
+        assert!(written().contains("pass_um"), "{}", written());
+        // What is worked out from it says that it is ideal.
+        click(&mut h, "Trace");
+        let said = h.state().doc.as_ref().is_some_and(|d| {
+            d.messages
+                .iter()
+                .any(|m| m.text == "with ideal filters, not real parts: F2")
+        });
+        assert!(said, "named");
+        // A wrong answer is named and places nothing.
+        let before = written();
+        click(&mut h, "Lens types");
+        click(&mut h, "Plano-convex");
+        h.state_mut()
+            .add_form
+            .as_mut()
+            .expect("the form")
+            .answers
+            .insert("focal_length".into(), "long".into());
+        click(&mut h, "Place");
+        assert!(
+            h.query_by_label("Focal length: a number is needed")
+                .is_some(),
+            "named"
+        );
+        assert_eq!(written(), before);
+        // A filter cube, ideal; one Undo takes it all out again; Remove takes it out from
+        // any of its parts.
+        h.state_mut().add_form = None;
+        click(&mut h, "Filters types");
+        click(&mut h, "Filter cube");
+        click(&mut h, "Place");
+        place(&mut h);
+        assert!(written().contains("[[cube]]"), "{}", written());
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        click(&mut h, "Undo");
+        assert_eq!(written(), before);
+        click(&mut h, "Filters");
+        click(&mut h, "Place");
+        place(&mut h);
+        let emitter = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.as_ref())
+            .and_then(|s| s.items.iter().position(|i| i.id == "C1_emitter"));
+        assert!(emitter.is_some(), "drawn");
+        h.state_mut().selected = emitter;
+        h.state_mut().focus = None;
+        click(&mut h, "ADD");
+        click(&mut h, "Remove");
+        assert!(
+            !written().contains("[[cube]]"),
+            "{:?} {:?} {}",
+            errors(&h),
+            h.state().notice,
+            written()
+        );
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
     fn merit_and_lens_types_are_set_in_the_layout_workspace() {
         // A table layout: a source, a singlet, a detector. A collimation term added from
-        // the browser; the singlet (biconvex R ±50, n 1.5, 4 mm: f 50.67 mm) made
-        // plano-concave keeps |f| and becomes R −25.3 then flat; Flip puts the flat first.
+        // the browser; the singlet (biconvex, n 1.5, f 50 mm) made plano-concave keeps |f|
+        // and becomes R −25 then flat; Flip puts the flat first.
         let dir = scratch("merit-lens");
         let path = dir.join("bench.optobench");
         let mut h = window(None, &dir);
@@ -3302,8 +4012,8 @@ mod exit {
         click(&mut h, "Table");
         for add in ["Source", "Lens", "Detector"] {
             click(&mut h, add);
-            if add == "Lens" {
-                click(&mut h, "Singlet");
+            if add != "Detector" {
+                click(&mut h, "Place");
             }
             h.key_press(egui::Key::Enter);
             h.step();
@@ -3326,8 +4036,8 @@ mod exit {
         h.step();
         click(&mut h, "plano-concave");
         let text = std::fs::read_to_string(&path).expect("written");
-        let f = 1.0 / (0.5 * (2.0 / 50.0 - 0.5 * 4.0 / (1.5 * 2500.0)));
-        let r = format!("{:.4}", -0.5 * f);
+        // R = (n − 1) f for a plano lens: f 50 mm, as asked when it was placed.
+        let r = "-25";
         assert!(
             text.contains(&format!(
                 "surfaces = [{{ radius = {r} }}, {{ radius = \"inf\" }}]"
@@ -3336,7 +4046,7 @@ mod exit {
         );
         click(&mut h, "Flip");
         let text = std::fs::read_to_string(&path).expect("written");
-        let flipped = format!("{:.4}", 0.5 * f);
+        let flipped = "25";
         assert!(
             text.contains(&format!(
                 "surfaces = [{{ radius = \"inf\" }}, {{ radius = {flipped} }}]"
@@ -3636,7 +4346,7 @@ mod exit {
         click(&mut h, "Planar");
         click(&mut h, "Source");
         click(&mut h, "Lens");
-        click(&mut h, "Singlet");
+        click(&mut h, "Place");
         for _ in 0..8 {
             click(&mut h, "Detector");
         }
@@ -3680,8 +4390,8 @@ mod exit {
         assert!(path.is_file(), "New made the file");
         for add in ["Source", "Lens", "Detector"] {
             click(&mut h, add);
-            if add == "Lens" {
-                click(&mut h, "Singlet");
+            if add != "Detector" {
+                click(&mut h, "Place");
             }
         }
         click(&mut h, "D1");
@@ -3914,7 +4624,7 @@ mod exit {
         settle(&mut h);
         click(&mut h, "Workspace");
         click(&mut h, "Layout");
-        click(&mut h, "Iris");
+        click(&mut h, "Mechanics");
         h.state_mut().camera.top();
         h.step();
         let at = {

@@ -71,7 +71,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use optobench_library::{
-    Adjuster, AdjusterKind, CubeShape, Glass, Library, Outline, Part, PartSurface, PartType, Reach,
+    Adjuster, AdjusterKind, CoatingSpec, CubeShape, Glass, Library, Outline, Part, PartSurface,
+    PartType, Reach,
 };
 use optobench_materials::Medium;
 use optobench_math::Vec3;
@@ -218,6 +219,16 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
         None => Vec::new(),
         Some(value) => crate::coatings::parse_list(value, surfaces.len(), &item.context)?,
     };
+    if coating
+        .iter()
+        .chain(&coatings)
+        .any(|c| matches!(c, CoatingSpec::Bands { .. }))
+    {
+        return Err(error(format!(
+            "{}: a part is a real one; an ideal filter (`pass_um`) is written in a design",
+            item.context
+        )));
+    }
     let products = match root.get("products") {
         None => Vec::new(),
         Some(value) => value

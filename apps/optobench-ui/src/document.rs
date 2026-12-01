@@ -695,6 +695,28 @@ impl Document {
 
     /// Takes in one result.
     pub fn accept(&mut self, done: Finished) {
+        // What rests on ideal filters says so, after the result's own message.
+        let ideal: Vec<String> = match &done.result {
+            Ok(value) if !matches!(done.command.as_str(), "view" | "edit" | "clearance") => {
+                value["ideal_filters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        self.take(done);
+        if !ideal.is_empty() {
+            self.messages.push(Message {
+                error: false,
+                text: format!("with ideal filters, not real parts: {}", ideal.join(", ")),
+            });
+        }
+    }
+
+    fn take(&mut self, done: Finished) {
         match (done.command.as_str(), done.result) {
             (_, Err(message)) => self.messages.push(Message {
                 error: true,

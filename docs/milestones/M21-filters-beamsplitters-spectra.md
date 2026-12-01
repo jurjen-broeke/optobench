@@ -362,35 +362,42 @@ biconvex singlet), Mirror (flat), Source (collimated), Detector (screen), Iris a
 Objectives, samples, ideal lenses, filters, beamsplitters and cubes cannot be added there.
 Properties offers three of the six kinds of source.
 
-- [ ] A category button shows its types in a menu, with an icon, a name and one line of help
-      each. Clicking the button itself adds the type last used (shown on it); the arrow
-      opens the menu. The choice is remembered per category
-- [ ] **Lens**: biconvex, plano-convex, plano-concave, biconcave, meniscus, cemented doublet,
-      ideal lens, from the library. A singlet or doublet asks for its focal length,
-      diameter and glass before it is placed, and takes its radii from the lens editor's
-      own design; convex-plano or plano-convex by which side faces the light
-- [ ] **Filters**: bandpass, multiband, longpass, shortpass, notch, neutral; beamsplitter
-      (dichroic, or neutral with its reflectance); filter cube, also from an imported set
-      (`cube-set`). A type lists the imported curves and library parts of that class
-      (`curve-properties`), with a small preview. When there is none, it offers the import
-      first, and as the alternative an ideal filter (Q15)
-- [ ] An ideal filter as a kind of coating: a band or an edge, T inside and OD outside, as the
-      user types them; marked as ideal in every result that rests on it
-- [ ] **Source**: collimated, Gaussian, point, fibre, LED, isotropic, each with its own
+- [x] A category button shows its types in a menu, with an icon, a name and one line of help
+      each. Clicking the button itself adds the type last used (its icon on the button); the
+      arrow opens the menu. The choice is remembered per category while the window is open
+- [x] **Lens**: biconvex, plano-convex, plano-concave, biconcave, meniscus, cemented doublet,
+      ideal lens, from the library. A singlet asks for its focal length, diameter, glass and,
+      where its sides differ, the one facing the light; a doublet for focal length and
+      diameter. The radii come from the lens editor's own design, the thickness from the
+      diameter
+- [x] **Filters**: bandpass, multiband, longpass, shortpass, notch, neutral; beamsplitter
+      (dichroic, or neutral with its reflectance); filter cube, from an imported set
+      (`cube-set`) or an ideal one. A type lists the imported curves and library parts of
+      that class (`curve-properties`), with a small preview, and those whose class is not
+      clear. When there is none, it offers the import first, and as the alternative an ideal
+      filter (Q15)
+- [x] An ideal filter as a kind of coating (`pass_um`, `transmittance`, `blocking_od`): what
+      it does not pass it reflects, at every angle; named in every result worked out from the
+      design (`ideal_filters`), in the window too. No library part can be one
+- [x] **Source**: collimated, Gaussian, point, fibre, LED, isotropic, each with its own
       values filled in, and asked for wavelength and power; all six also in Properties, where
-      changing the kind leaves a design that reads (as M21b does for elements)
-- [ ] **Mirror**: flat, concave, convex, from the library
-- [ ] **Detector**: screen, returning, and a camera from an imported response (with M21d)
-- [ ] **Microscopy**: ideal objective, sample
-- [ ] **Mechanics**: iris, tube
-- [ ] Every type is added in both layouts where it exists there (a cube: table layouts
-      only, said in its help), placed on the hole clicked as now, and undone in one step. The
-      Simulate workspace's Add buttons are the same menus; in a sidecar, tagging a body keeps
-      its own controls
+      changing the kind leaves a design that reads
+- [x] **Mirror**: flat, concave, convex, from the library
+- [x] **Detector**: screen, returning
+- [ ] A camera from an imported response (with M21d)
+- [x] **Microscopy**: ideal objective, sample
+- [x] **Mechanics**: iris, tube
+- [x] Every type is added in both layouts where it exists there (a cube: table layouts
+      only, said in its help), placed on the hole clicked as before, and undone in one step.
+      The Simulate workspace's Add buttons are the same menus; in a sidecar, tagging a body
+      keeps its own controls
+- [x] Found on the way: the ribbon's section menus (Remove, Reload) were cut off below the
+      ribbon, and its right end off the window; a cube can be selected and removed
 
-Checks: every entry of every menu, in both layouts, adds an item whose design reads and
-traces (a test over the whole list); the focal length asked for is the one the paraxial trace
-gives, to 1e-6; a category remembers its last type; the window tests press the menus.
+Checks: every type, in both layouts, adds an item whose design reads and traces, its power
+balanced (a test over the whole list); the focal length asked for is the one the paraxial
+trace gives, to 1e-6; a curved mirror gathers or spreads as R/2 says; a category remembers
+its last type; the window tests press the menus.
 
 ## Order
 

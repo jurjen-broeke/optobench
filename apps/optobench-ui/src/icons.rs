@@ -538,6 +538,133 @@ pub fn draw(painter: &Painter, rect: Rect, id: &str, enabled: bool) {
                 c.badge(true);
             }
         }
+        // A lens's profile, light from the left: its two sides by how far each bulges.
+        "lens-biconvex" | "lens-plano-convex" | "lens-plano-concave" | "lens-biconcave"
+        | "lens-meniscus" | "lens-doublet" => {
+            let side = |x: f32, bulge: f32| -> Vec<Pos2> {
+                (0..=16)
+                    .map(|k| {
+                        let u = k as f32 / 8.0 - 1.0;
+                        pos2(x + bulge * (1.0 - u * u), 32.0 + 24.0 * u)
+                    })
+                    .collect()
+            };
+            let body = |left: Vec<Pos2>, right: Vec<Pos2>, fill: Color32| {
+                // In strips, as a concave lens is no convex shape.
+                for k in 0..16 {
+                    c.fill(&[left[k], right[k], right[k + 1], left[k + 1]], fill);
+                }
+                let mut edge = left.clone();
+                edge.extend(right.iter().rev().copied());
+                edge.push(left[0]);
+                c.line(&edge, OUTLINE, r.ink);
+            };
+            let (a, b) = match id {
+                "lens-biconvex" => (side(28.0, -12.0), side(36.0, 12.0)),
+                "lens-plano-convex" => (side(26.0, -12.0), side(40.0, 0.0)),
+                "lens-plano-concave" => (side(20.0, 12.0), side(42.0, 0.0)),
+                "lens-biconcave" => (side(18.0, 11.0), side(46.0, -11.0)),
+                "lens-meniscus" => (side(32.0, -16.0), side(38.0, -8.0)),
+                _ => (side(24.0, -10.0), side(34.0, 10.0)),
+            };
+            if id == "lens-doublet" {
+                body(b.clone(), side(46.0, 0.0), r.a3);
+            }
+            body(a, b, r.a1);
+        }
+        // A filter's transmittance over wavelength: the light it passes filled in.
+        "filter-bandpass" | "filter-multiband" | "filter-longpass" | "filter-shortpass"
+        | "filter-notch" | "filter-neutral" | "filter" | "add-filter" => {
+            c.face(
+                &[
+                    pos2(6.0, 8.0),
+                    pos2(58.0, 8.0),
+                    pos2(58.0, 56.0),
+                    pos2(6.0, 56.0),
+                ],
+                r.p1,
+            );
+            let bands: &[(f32, f32, f32)] = match id {
+                "filter-multiband" => &[(11.0, 20.0, 14.0), (27.0, 36.0, 14.0), (43.0, 52.0, 14.0)],
+                "filter-longpass" => &[(32.0, 54.0, 14.0)],
+                "filter-shortpass" => &[(10.0, 32.0, 14.0)],
+                "filter-notch" => &[(10.0, 27.0, 14.0), (37.0, 54.0, 14.0)],
+                "filter-neutral" => &[(10.0, 54.0, 38.0)],
+                _ => &[(22.0, 42.0, 14.0)],
+            };
+            for (from, to, top) in bands {
+                c.face(
+                    &[
+                        pos2(*from, *top),
+                        pos2(*to, *top),
+                        pos2(*to, 52.0),
+                        pos2(*from, 52.0),
+                    ],
+                    r.a2,
+                );
+            }
+            if id == "add-filter" {
+                c.badge(true);
+            }
+        }
+        "beamsplitter" => {
+            // A plate at 45°, the beam going on and turned up.
+            c.line(&[pos2(4.0, 34.0), pos2(32.0, 34.0)], ACTION, r.beam);
+            c.arrow(pos2(32.0, 34.0), pos2(60.0, 34.0), ACTION * 0.7, r.beam);
+            c.arrow(pos2(32.0, 34.0), pos2(32.0, 4.0), ACTION * 0.7, r.beam);
+            c.face(
+                &[
+                    pos2(14.0, 50.0),
+                    pos2(46.0, 14.0),
+                    pos2(51.0, 18.0),
+                    pos2(19.0, 54.0),
+                ],
+                r.a1,
+            );
+        }
+        "cube" => {
+            c.cuboid(
+                Iso::at(0.95, 32.0, 36.0),
+                [-13.0, -13.0, 0.0],
+                [13.0, 13.0, 26.0],
+                false,
+            );
+            c.line(&[pos2(4.0, 26.0), pos2(20.0, 36.0)], ACTION, r.beam);
+            c.arrow(pos2(32.0, 16.0), pos2(32.0, 1.0), ACTION, r.beam);
+        }
+        "objective" | "add-objective" => {
+            c.face(
+                &[
+                    pos2(16.0, 6.0),
+                    pos2(48.0, 6.0),
+                    pos2(48.0, 30.0),
+                    pos2(16.0, 30.0),
+                ],
+                r.p2,
+            );
+            c.face(
+                &[
+                    pos2(16.0, 30.0),
+                    pos2(48.0, 30.0),
+                    pos2(37.0, 48.0),
+                    pos2(27.0, 48.0),
+                ],
+                r.a2,
+            );
+            c.fill(
+                &[pos2(28.0, 49.0), pos2(36.0, 49.0), pos2(32.0, 60.0)],
+                r.beam,
+            );
+            if id == "add-objective" {
+                c.badge(true);
+            }
+        }
+        "sample" => {
+            for z in [0.0, 8.0, 16.0] {
+                let iso = Iso::at(0.9, 32.0, 40.0);
+                c.cuboid(iso, [-14.0, -14.0, z], [14.0, 14.0, z + 7.0], z > 4.0);
+            }
+        }
         "live" => {
             // A beam into a lens, with the link's two arrows going round: traced again
             // whenever SolidCraft changes.
@@ -960,6 +1087,25 @@ pub const ALL: &[&str] = &[
     "add-iris",
     "tube",
     "add-tube",
+    "lens-biconvex",
+    "lens-plano-convex",
+    "lens-plano-concave",
+    "lens-biconcave",
+    "lens-meniscus",
+    "lens-doublet",
+    "filter",
+    "add-filter",
+    "filter-bandpass",
+    "filter-multiband",
+    "filter-longpass",
+    "filter-shortpass",
+    "filter-notch",
+    "filter-neutral",
+    "beamsplitter",
+    "cube",
+    "objective",
+    "add-objective",
+    "sample",
     "trace",
     "live",
     "optimise",

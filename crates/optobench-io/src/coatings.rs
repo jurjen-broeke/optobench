@@ -9,6 +9,11 @@
 //!   { material = 2.1, thickness_nm = 120 },          # names or indices
 //! ] }
 //! coating = { reflectance = 0.5 }            # the same everywhere (transmittance: the rest, or given)
+//! coating = { pass_um = [[0.5, 0.54]], transmittance = 0.95, blocking_od = 6 }
+//!                                            # an ideal filter or dichroic, not a real part: bands
+//!                                            # [from, to] (0 and "inf" for no limit), T inside
+//!                                            # (default 1), OD outside (default 6), the rest
+//!                                            # reflected; results say it is ideal
 //! coatings = [ { curve = "mvf52a" }, "ideal" ]   # surface by surface, instead of `coating`
 //! ```
 
@@ -16,7 +21,7 @@ use std::sync::Arc;
 
 use optobench_library::{CoatingSpec, Glass, LayerSpec, LayerThickness};
 use optobench_trace::Coating;
-use optobench_trace::coating::{CoatingCurve, Layer, ThinFilm};
+use optobench_trace::coating::{CoatingCurve, IdealBands, Layer, ThinFilm};
 use toml::Value;
 
 use crate::scene_file::{FileError, MaterialLookup, check_keys, error};
@@ -44,9 +49,19 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
         Value::Table(table) => {
             check_keys(
                 table,
-                &["curve", "layers", "reflectance", "transmittance"],
+                &[
+                    "curve",
+                    "layers",
+                    "reflectance",
+                    "transmittance",
+                    "pass_um",
+                    "blocking_od",
+                ],
                 context,
             )?;
+            if table.contains_key("pass_um") || table.contains_key("blocking_od") {
+                return bands(table, context);
+            }
             if table.contains_key("reflectance") || table.contains_key("transmittance") {
                 return constant(table, context);
             }
@@ -62,6 +77,65 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
         }
         _ => Err(unknown()),
     }
+}
+
+/// The optical density an ideal filter blocks with, where none is given.
+pub const IDEAL_OD: f64 = 6.0;
+
+/// An ideal filter: `pass_um`, the bands it passes, with its `transmittance` there (default
+/// 1) and `blocking_od` elsewhere (default [`IDEAL_OD`]).
+fn bands(table: &toml::Table, context: &str) -> Result<CoatingSpec, FileError> {
+    let number = |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+    if let Some(key) = ["curve", "layers", "reflectance"]
+        .iter()
+        .find(|k| table.contains_key(**k))
+    {
+        return Err(error(format!(
+            "{context}: an ideal filter (`pass_um`) has no `{key}`"
+        )));
+    }
+    let edge = |v: &Value| match v {
+        Value::String(s) if s == "inf" => Some(f64::INFINITY),
+        other => number(other),
+    };
+    let pass = table
+        .get("pass_um")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .map(|row| match row.as_array().map(Vec::as_slice) {
+                    Some([a, b]) => Some((edge(a)?, edge(b)?)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .filter(|p| {
+            !p.is_empty()
+                && p.iter().all(|(a, b)| *a >= 0.0 && a.is_finite() && b > a)
+                && p.windows(2).all(|w| w[1].0 > w[0].1)
+        })
+        .ok_or_else(|| {
+            error(format!(
+                "{context}: `pass_um` is a list of [from, to] in µm, in order and apart; 0 and \"inf\" for no limit"
+            ))
+        })?;
+    let inside = match table.get("transmittance") {
+        None => 1.0,
+        Some(v) => number(v)
+            .filter(|t| *t > 0.0 && *t <= 1.0)
+            .ok_or_else(|| error(format!("{context}: `transmittance` is above 0, at most 1")))?,
+    };
+    let blocking_od = match table.get("blocking_od") {
+        None => IDEAL_OD,
+        Some(v) => number(v)
+            .filter(|d| *d >= 0.0 && d.is_finite())
+            .ok_or_else(|| error(format!("{context}: `blocking_od` is 0 or more")))?,
+    };
+    Ok(CoatingSpec::Bands {
+        pass,
+        inside,
+        blocking_od,
+    })
 }
 
 /// A constant `reflectance` and `transmittance`, each 0 to 1 and together at most 1; with
@@ -180,6 +254,15 @@ pub fn resolve(
     Ok(match spec {
         CoatingSpec::Uncoated => Coating::Uncoated,
         CoatingSpec::Ideal => Coating::Ideal,
+        CoatingSpec::Bands {
+            pass,
+            inside,
+            blocking_od,
+        } => Coating::Bands(Arc::new(IdealBands {
+            pass: pass.clone(),
+            inside: *inside,
+            outside: 10f64.powf(-blocking_od),
+        })),
         CoatingSpec::Constant {
             reflectance,
             transmittance,
