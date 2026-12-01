@@ -15,6 +15,7 @@
 pub mod clearance;
 pub mod dof;
 pub mod layout;
+pub mod spectrum;
 pub mod tolerance;
 
 use std::sync::Arc;
@@ -25,8 +26,9 @@ use optobench_surfaces::brep::{BrepFace, FaceSurface};
 use optobench_surfaces::{Plane, Sphere, Surface};
 use optobench_trace::Coating;
 use optobench_trace::Ray;
+use optobench_trace::coating::{Polarization, polarization_bounds};
 use optobench_trace::nonsequential::{
-    Clear, End, Face, Ledger, NonSequentialSystem, RayRecord, Region, Role, Shape,
+    Clear, End, Face, Launch, Ledger, NonSequentialSystem, RayRecord, Region, Role, Shape,
 };
 
 /// Why a scene is not valid.
@@ -335,6 +337,10 @@ pub struct Source {
     /// Spectral lines as (wavelength µm, relative weight): the power is shared between
     /// them in proportion to the weights. Empty for a single `wavelength`.
     pub spectrum: Vec<(f64, f64)>,
+    /// A continuous spectrum (M21c), in place of `wavelength` and `spectrum`.
+    pub table: Option<spectrum::SourceSpectrum>,
+    /// Its polarisation at tilted curves given for s and p; `None`: neither.
+    pub polarization: Option<Polarization>,
     /// For a pulsed laser, its pulses (M11b); `power` is then the mean power. `None` for
     /// continuous light.
     pub pulse: Option<Pulse>,
@@ -655,6 +661,9 @@ pub struct Built {
     /// The media of samples' layers: (element index, part, medium index), the part
     /// `above`, `layer 1`, `layer 2`, … or `below`.
     pub sample_media: Vec<(usize, String, usize)>,
+    /// Per source with a continuous spectrum its first band in the system, and how many it
+    /// has.
+    pub source_bands: Vec<Option<(usize, usize)>>,
 }
 
 /// What the direct light left in one part of a sample (W).
@@ -1319,29 +1328,31 @@ impl Scene {
         system.branch_cutoff = DEFAULT_SPLIT_CUTOFF * total;
         system.threads = self.threads;
         system.build_index();
-        Ok(Built {
+        let mut built = Built {
             system,
             owners,
             sample_media,
-        })
+            source_bands: Vec::new(),
+        };
+        built.source_bands = self.add_bands(&mut built);
+        Ok(built)
     }
 
     /// The rays a source launches, sharing its power: for each spectral line, every
     /// combination of a position sample and a direction sample.
     pub fn launch(source: &Source) -> Vec<Ray> {
-        let lines: Vec<(f64, f64)> = if source.spectrum.is_empty() {
-            vec![(source.wavelength, 1.0)]
-        } else {
-            let total: f64 = source.spectrum.iter().map(|l| l.1).sum();
-            source
-                .spectrum
-                .iter()
-                .map(|&(w, p)| (w, p / total))
-                .collect()
-        };
+        Self::launch_lines(source)
+            .into_iter()
+            .map(|(_, ray)| ray)
+            .collect()
+    }
+
+    /// As [`Self::launch`], each ray with the line it is of (its place in
+    /// [`Source::lines`]).
+    fn launch_lines(source: &Source) -> Vec<(usize, Ray)> {
         let frame = &source.frame;
         let mut rays = Vec::new();
-        for (wavelength, share) in lines {
+        for (line, (wavelength, share)) in source.lines().into_iter().enumerate() {
             // (position, direction, fraction of the line's power)
             let bundle: Vec<(Vec3, Vec3, f64)> = match source.kind {
                 SourceKind::Collimated { diameter } => hexapolar_weighted(source.rings)
@@ -1458,6 +1469,7 @@ impl Scene {
                             wavelength,
                             source.power * share * fraction,
                         )
+                        .map(|ray| (line, ray))
                     }),
             );
         }
@@ -1508,21 +1520,32 @@ impl Scene {
     /// Traces every source through `built` (this scene's [`Scene::build`]) and collects
     /// the results.
     pub fn trace_built(&self, built: &Built) -> SceneTrace {
-        let rays: Vec<(Ray, usize)> = self
+        let launches: Vec<Launch> = self
             .sources
             .iter()
-            .flat_map(|s| {
+            .enumerate()
+            .flat_map(|(k, s)| {
                 let medium = self.start_medium(built, s);
-                Self::launch(s).into_iter().map(move |r| (r, medium))
+                let bands = built.source_bands.get(k).copied().flatten();
+                let polarization = s.polarization;
+                Self::launch_lines(s)
+                    .into_iter()
+                    .map(move |(line, ray)| Launch {
+                        ray,
+                        medium,
+                        band: bands.filter(|b| line < b.1).map(|b| b.0 + line),
+                        polarization,
+                    })
             })
             .collect();
-        let (records, ledger) = built.system.trace_all_from(rays);
+        let (records, ledger) = built.system.trace_launches(launches);
+        let bands = built.system.bands();
 
         let detectors = self
             .detectors
             .iter()
             .enumerate()
-            .map(|(index, detector)| DetectorResult::collect(index, detector, &records))
+            .map(|(index, detector)| DetectorResult::collect(index, detector, &records, bands))
             .collect();
 
         let mut clipping: Vec<Clipping> = Vec::new();
@@ -1613,7 +1636,13 @@ pub struct CurveUse {
     pub angle: Option<f64>,
     /// Whether it moves with the angle (it has an effective index).
     pub moves: bool,
+    /// Where polarised light met it tilted and only its average is known: the wavelength
+    /// (µm), R and T there of the light whose R is the least certain.
+    pub averaged: Option<(f64, f64, f64)>,
 }
+
+/// The incidence beyond which s and p differ enough to matter (sine, in air: 5°).
+const TILTED: f64 = 0.087;
 
 impl CurveUse {
     /// How far from its own angle light met it (radians), where it does not move with the
@@ -1673,11 +1702,10 @@ impl Scene {
         let mut uses: std::collections::BTreeMap<usize, CurveUse> = Default::default();
         let mut entry = |face: usize, add: &dyn Fn(&mut CurveUse)| {
             let f = &built.system.faces[face];
-            let Role::Refract {
-                coating: Coating::Curve(curve),
-                ..
-            } = &f.role
-            else {
+            let Role::Refract { coating, .. } = &f.role else {
+                return;
+            };
+            let Some(curve) = coating.curve(None) else {
                 return;
             };
             let known = uses.entry(face).or_insert_with(|| CurveUse {
@@ -1694,6 +1722,7 @@ impl Scene {
                 incidence: None,
                 angle: curve.angle(),
                 moves: curve.angle_shift().is_some(),
+                averaged: None,
             });
             add(known);
         };
@@ -1706,6 +1735,34 @@ impl Scene {
             for &(face, invariant) in record.curve_incidences.iter().filter(|_| beam) {
                 let angle = invariant.min(1.0).asin();
                 entry(face, &|u| widen(&mut u.incidence, angle));
+                let known = match &built.system.faces[face].role {
+                    Role::Refract {
+                        coating: Coating::Curve(curve),
+                        ..
+                    } if record.polarization.is_some() && invariant > TILTED => curve
+                        .at_incidence(record.ray.wavelength, invariant)
+                        .ok()
+                        .map(|(r, t)| (record.ray.wavelength, r, t)),
+                    _ => None,
+                };
+                if let Some(now) = known {
+                    let spread = |r: f64| {
+                        let (low, high) = polarization_bounds(r);
+                        high - low
+                    };
+                    entry(face, &|u| {
+                        if u.averaged.is_none_or(|(_, r, _)| spread(now.1) > spread(r)) {
+                            u.averaged = Some(now);
+                        }
+                    });
+                }
+            }
+            for &(face, power, (low, high)) in &record.outside_curves {
+                entry(face, &|u| {
+                    u.outside_power += power;
+                    widen(&mut u.outside, low);
+                    widen(&mut u.outside, high);
+                });
             }
             if let End::OutsideCurve { face } = record.end {
                 entry(face, &|u| {
@@ -1860,6 +1917,9 @@ pub struct DetectorResult {
     /// Power arriving at angles from the detector's normal in bins of
     /// [`ANGULAR_BIN_DEGREES`], from 0° (normal) to 90° (W).
     pub angular: Vec<f64>,
+    /// Of the light of sources with a continuous spectrum that it stopped, the spectrum,
+    /// per source (none for a returning detector).
+    pub spectra: Vec<spectrum::ArrivedSpectrum>,
     /// Whether it is a returning detector ([`Detector::returning`]).
     pub returning: bool,
     /// For a returning detector: the light crossing its plane against its axis, anywhere,
@@ -1929,7 +1989,12 @@ fn plane_crossings(detector: &Detector, records: &[RayRecord], back: bool) -> Ve
 }
 
 impl DetectorResult {
-    fn collect(index: usize, detector: &Detector, records: &[RayRecord]) -> Self {
+    fn collect(
+        index: usize,
+        detector: &Detector,
+        records: &[RayRecord],
+        bands: &[optobench_trace::nonsequential::Band],
+    ) -> Self {
         let (width, height) = detector.size;
         let inside =
             |a: &Arrival| a.point.0.abs() <= width / 2.0 && a.point.1.abs() <= height / 2.0;
@@ -1962,6 +2027,13 @@ impl DetectorResult {
                 .collect::<Vec<_>>();
             (arrivals, 0.0, 0.0)
         };
+        let spectra = spectrum::arrived(
+            bands,
+            records
+                .iter()
+                .filter(|r| matches!(r.end, End::Detected { detector, .. } if detector == index))
+                .filter_map(|r| Some((r.band?, r.shares.as_slice(), r.ray.power))),
+        );
         let hits: Vec<((f64, f64), f64)> = arrivals.iter().map(|a| (a.point, a.power)).collect();
         let power: f64 = hits.iter().map(|h| h.1).sum();
         let direct: Vec<((f64, f64), f64)> = arrivals
@@ -2023,6 +2095,7 @@ impl DetectorResult {
             centroid,
             rms_radius,
             irradiance,
+            spectra,
             returning: detector.returning,
             returned,
             through,

@@ -3,6 +3,18 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.13.0 (2026-12-01)
+
+- M21c, sources with a continuous spectrum: `spectrum_table`, an imported one
+  (`import-curve`, kind source) or points in the design, relative power per nm; and a
+  laser's `line_width_nm`. The geometry is traced in bands of at most 20 nm (`step_nm`),
+  while every curve acts on wavelengths at most 1 nm apart, so filters cut the spectrum as
+  they should. `embed` keeps the spectrum (`[resolved.spectrum]`).
+- A source's `polarization` ("s" or "p") and coatings with a curve for each
+  (`curve = { s = "…", p = "…" }`); where only their average is known, `trace` warns with
+  what R and T may be.
+- No file-format change: older versions refuse the new keys.
+
 ## 0.12.0 (2026-12-01)
 
 - M21i, the Layout ribbon's Add controls by category: Lens, Filters, Source, Mirror,

@@ -8,6 +8,8 @@
 //!   { material = "mgf2", quarter_wave_um = 0.55 },   # λ/(4n) at 0.55 µm
 //!   { material = 2.1, thickness_nm = 120 },          # names or indices
 //! ] }
+//! coating = { curve = { s = "dmlp-s", p = "dmlp-p" } }   # one for each polarisation: a
+//!                                            # polarised source's light takes its own
 //! coating = { reflectance = 0.5 }            # the same everywhere (transmittance: the rest, or given)
 //! coating = { pass_um = [[0.5, 0.54]], transmittance = 0.95, blocking_od = 6 }
 //!                                            # an ideal filter or dichroic, not a real part: bands
@@ -21,7 +23,7 @@ use std::sync::Arc;
 
 use optobench_library::{CoatingSpec, Glass, LayerSpec, LayerThickness};
 use optobench_trace::Coating;
-use optobench_trace::coating::{CoatingCurve, IdealBands, Layer, ThinFilm};
+use optobench_trace::coating::{CoatingCurve, CurvePair, IdealBands, Layer, ThinFilm};
 use toml::Value;
 
 use crate::scene_file::{FileError, MaterialLookup, check_keys, error};
@@ -67,6 +69,7 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
             }
             match (table.get("curve"), table.get("layers")) {
                 (Some(Value::String(name)), None) => Ok(CoatingSpec::Curve(name.clone())),
+                (Some(Value::Table(pair)), None) => pair_of(pair, context),
                 (None, Some(Value::Array(layers))) if !layers.is_empty() => layers
                     .iter()
                     .map(|layer| layer_spec(layer, context))
@@ -77,6 +80,26 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
         }
         _ => Err(unknown()),
     }
+}
+
+/// `curve = { s = "<name>", p = "<name>" }`.
+pub(crate) fn pair_of(table: &toml::Table, context: &str) -> Result<CoatingSpec, FileError> {
+    check_keys(table, &["s", "p"], context)?;
+    let name = |key: &str| {
+        table
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                error(format!(
+                    "{context}: a curve for each polarisation is {{ s = \"<name>\", p = \"<name>\" }}"
+                ))
+            })
+    };
+    Ok(CoatingSpec::Pair {
+        s: name("s")?,
+        p: name("p")?,
+    })
 }
 
 /// The optical density an ideal filter blocks with, where none is given.
@@ -254,6 +277,16 @@ pub fn resolve(
     Ok(match spec {
         CoatingSpec::Uncoated => Coating::Uncoated,
         CoatingSpec::Ideal => Coating::Ideal,
+        CoatingSpec::Pair { s, p } => {
+            let of = |name: &String| curves(name).map(|c| c.named(name.as_str()));
+            let mut pair = CurvePair::new(of(s)?, of(p)?).ok_or_else(|| {
+                format!(
+                    "curves `{s}` and `{p}` share no wavelengths, or move differently with the angle"
+                )
+            })?;
+            pair.average = pair.average.named(format!("{s}, {p}"));
+            Coating::Pair(Arc::new(pair))
+        }
         CoatingSpec::Bands {
             pass,
             inside,

@@ -39,7 +39,7 @@ use optobench_surfaces::brep::{Aabb, BrepFace};
 
 use crate::bvh::Bvh;
 
-use crate::coating::{Coating, Incidence};
+use crate::coating::{Coating, Incidence, Polarization, Response};
 use crate::interaction::{Refraction, reflect, refract};
 use crate::ray::Ray;
 
@@ -413,6 +413,38 @@ impl Face {
     }
 }
 
+/// The wavelengths one ray stands for: a piece of a continuous spectrum, narrow enough that
+/// the light goes one way (the geometry and the glasses are the ray's own wavelength's) and
+/// resolved finely enough for the curves it meets, which act on each of its nodes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    /// The nodes (µm), increasing.
+    pub wavelengths: Vec<f64>,
+    /// The width each node stands for (nm): the trapezium rule's.
+    pub widths: Vec<f64>,
+    /// Each node's share of the band's power; they add up to 1.
+    pub shares: Vec<f64>,
+    /// The source it belongs to (meaning set by the caller).
+    pub source: usize,
+}
+
+/// A ray to trace and what goes with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Launch {
+    /// The ray.
+    pub ray: Ray,
+    /// The medium it starts in.
+    pub medium: usize,
+    /// The band it carries (index into [`NonSequentialSystem`]'s bands); `None`: its one
+    /// wavelength.
+    pub band: Option<usize>,
+    /// Its polarisation at tilted curves, if it has one.
+    pub polarization: Option<Polarization>,
+}
+
+/// What a curve face does to each node of a band: (R, T), not a number outside its range.
+type Table = Vec<(f64, f64)>;
+
 /// A ray waiting to be traced: launched, or split off another.
 #[derive(Debug, Clone)]
 pub struct Branch {
@@ -421,6 +453,10 @@ pub struct Branch {
     generation: usize,
     /// The ray the source launched, for a ray split off it.
     parent: Option<Ray>,
+    /// The band it carries, and each node's share of its power.
+    band: Option<usize>,
+    shares: Vec<f64>,
+    polarization: Option<Polarization>,
     /// Faces to ignore within [`COINCIDENT`] of the start (just handled).
     skip: Vec<usize>,
 }
@@ -432,6 +468,9 @@ impl Branch {
             medium,
             generation: 0,
             parent: None,
+            band: None,
+            shares: Vec::new(),
+            polarization: None,
             skip: Vec::new(),
         }
     }
@@ -519,6 +558,15 @@ pub struct RayRecord {
     /// At each face with an R/T curve: (face, n sin θ of the light there, the sine of its
     /// angle of incidence in air).
     pub curve_incidences: Vec<(usize, f64)>,
+    /// At each face with an R/T curve that does not cover all of the ray's band: (face,
+    /// power of the light outside it, stopped there (W), its least and greatest wavelength).
+    pub outside_curves: Vec<(usize, f64, (f64, f64))>,
+    /// The band it carries, if it is not one wavelength's (index into the system's bands).
+    pub band: Option<usize>,
+    /// Each of the band's nodes' share of the final power.
+    pub shares: Vec<f64>,
+    /// Its polarisation at tilted curves, if it has one.
+    pub polarization: Option<Polarization>,
     /// 0 for a main path: a launched ray, and both branches at a beamsplitter; 1 for a ray
     /// reflected off a main path at any other face, and so on.
     pub generation: usize,
@@ -592,6 +640,7 @@ impl Ledger {
         self.scattered += record.scattered_power;
         self.reflected += record.reflected_power;
         self.below_cutoff += record.below_cutoff_power;
+        self.outside_curves += record.outside_curves.iter().map(|o| o.1).sum::<f64>();
         self.clipped += record.edge_losses.iter().map(|e| e.1).sum::<f64>();
         let remaining = record.ray.power;
         match record.end {
@@ -628,6 +677,10 @@ pub struct NonSequentialSystem {
     /// the same, bit for bit, whatever the count; on wasm32 rays are always traced on the
     /// calling thread.
     pub threads: usize,
+    /// The bands rays may carry, and per band and face the response of the faces that
+    /// depend on the wavelength alone: for light neither s nor p, for s and for p.
+    bands: Vec<Band>,
+    tables: Vec<Vec<Option<[Arc<Table>; 3]>>>,
     /// The search index over `faces`, if built, with the faces' bounding boxes.
     index: Option<(Bvh, Vec<Aabb>)>,
 }
@@ -643,6 +696,8 @@ impl NonSequentialSystem {
             split_cutoff: None,
             branch_cutoff: 1e-12,
             threads: 0,
+            bands: Vec::new(),
+            tables: Vec::new(),
             index: None,
         }
     }
@@ -664,6 +719,91 @@ impl NonSequentialSystem {
         let alpha = material.absorption_coefficient(wavelength).map_err(fail)?;
         let scattering = material.scattering_coefficient(wavelength).map_err(fail)?;
         Ok((n, alpha, scattering))
+    }
+
+    /// The bands rays may carry ([`Launch::band`]).
+    pub fn bands(&self) -> &[Band] {
+        &self.bands
+    }
+
+    /// Sets the bands rays may carry. Call it after the faces are complete.
+    pub fn set_bands(&mut self, bands: Vec<Band>) {
+        let table = |coating: &Coating, band: &Band, polarization| -> Arc<Table> {
+            let rows = band.wavelengths.iter().map(|&wavelength| {
+                // These coatings depend on the wavelength alone.
+                let incidence = Incidence {
+                    wavelength,
+                    cos_incidence: 1.0,
+                    index_from: 1.0,
+                    index_to: 1.0,
+                    from_outside: true,
+                };
+                coating
+                    .response_to(&incidence, polarization)
+                    .map_or((f64::NAN, f64::NAN), |r| (r.reflectance, r.transmittance))
+            });
+            Arc::new(rows.collect())
+        };
+        self.tables = bands
+            .iter()
+            .map(|band| {
+                self.faces
+                    .iter()
+                    .map(|face| match &face.role {
+                        Role::Refract { coating, .. } if coating.by_wavelength_alone() => {
+                            let plain = table(coating, band, None);
+                            Some(if matches!(coating, Coating::Pair(_)) {
+                                [
+                                    plain,
+                                    table(coating, band, Some(Polarization::S)),
+                                    table(coating, band, Some(Polarization::P)),
+                                ]
+                            } else {
+                                [plain.clone(), plain.clone(), plain]
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        self.bands = bands;
+    }
+
+    /// Each node's (R, T) of a face's coating for a band, not a number outside its range.
+    fn node_responses(
+        &self,
+        face: usize,
+        coating: &Coating,
+        incidence: &Incidence,
+        band: usize,
+        polarization: Option<Polarization>,
+    ) -> Result<Arc<Table>, MaterialError> {
+        if let Some(Some(known)) = self.tables[band].get(face) {
+            let which = match polarization {
+                None => 0,
+                Some(Polarization::S) => 1,
+                Some(Polarization::P) => 2,
+            };
+            return Ok(known[which].clone());
+        }
+        let curve = coating.curve(polarization).is_some();
+        let rows = self.bands[band]
+            .wavelengths
+            .iter()
+            .map(|&wavelength| {
+                let at = Incidence {
+                    wavelength,
+                    ..*incidence
+                };
+                match coating.response_to(&at, polarization) {
+                    Ok(r) => Ok((r.reflectance, r.transmittance)),
+                    Err(_) if curve => Ok((f64::NAN, f64::NAN)),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect::<Result<Table, MaterialError>>()?;
+        Ok(Arc::new(rows))
     }
 
     /// Builds the search index over the faces. Call it again after changing `faces`;
@@ -776,7 +916,12 @@ impl NonSequentialSystem {
 
     /// Traces one ray and every ray split off it: the launched ray's record first.
     pub fn trace_tree(&self, launched: Ray) -> Vec<RayRecord> {
-        self.trace_tree_from(launched, self.start_medium)
+        self.trace_tree_from(Launch {
+            ray: launched,
+            medium: self.start_medium,
+            band: None,
+            polarization: None,
+        })
     }
 
     /// Traces a branch. `route` is what it does at the beamsplitter faces it meets, in
@@ -821,6 +966,10 @@ impl NonSequentialSystem {
             face_losses: Vec::new(),
             edge_losses: Vec::new(),
             curve_incidences: Vec::new(),
+            outside_curves: Vec::new(),
+            band: branch.band,
+            shares: branch.shares,
+            polarization: branch.polarization,
             generation: branch.generation,
             child: branch.parent.is_some(),
             origin,
@@ -1095,17 +1244,104 @@ impl NonSequentialSystem {
                                 index_to: n2,
                                 from_outside: !towards_positive,
                             };
-                            let response = match coating.response(&incidence) {
+                            // What it does to the ray: of a band, the nodes' mean, with
+                            // the shares the two parts then have. A bare or constant face
+                            // treats them alike.
+                            let by_node = record.band.filter(|_| {
+                                !matches!(
+                                    coating,
+                                    Coating::Uncoated | Coating::Ideal | Coating::Constant { .. }
+                                )
+                            });
+                            let is_curve = coating.curve(None).is_some();
+                            let mut parts: Option<(Vec<f64>, Vec<f64>)> = None;
+                            let answer = match by_node {
+                                None => coating.response_to(&incidence, record.polarization),
+                                Some(band) => self
+                                    .node_responses(
+                                        face_index,
+                                        coating,
+                                        &incidence,
+                                        band,
+                                        record.polarization,
+                                    )
+                                    .map(|table| {
+                                        // Light outside the curve's range stops here.
+                                        let mut outside = 0.0;
+                                        let mut range: Option<(f64, f64)> = None;
+                                        for (k, (r, _)) in table.iter().enumerate() {
+                                            if r.is_nan() && record.shares[k] > 0.0 {
+                                                outside += record.shares[k];
+                                                record.shares[k] = 0.0;
+                                                let w = self.bands[band].wavelengths[k];
+                                                range =
+                                                    Some(range.map_or((w, w), |(l, h)| {
+                                                        (l.min(w), h.max(w))
+                                                    }));
+                                            }
+                                        }
+                                        if let Some(range) = range {
+                                            record.outside_curves.push((
+                                                face_index,
+                                                ray.power * outside,
+                                                range,
+                                            ));
+                                            let left = 1.0 - outside;
+                                            // All of it, to rounding: nothing goes on.
+                                            if record.shares.iter().all(|s| *s == 0.0) {
+                                                ray.power = 0.0;
+                                            } else {
+                                                ray.power *= left;
+                                                let sum: f64 = record.shares.iter().sum();
+                                                for s in &mut record.shares {
+                                                    *s /= sum;
+                                                }
+                                            }
+                                        }
+                                        let (mut r, mut t) = (
+                                            Vec::with_capacity(table.len()),
+                                            Vec::with_capacity(table.len()),
+                                        );
+                                        for (k, &(rk, tk)) in table.iter().enumerate() {
+                                            let share = record.shares[k];
+                                            let of =
+                                                |x: f64| if share > 0.0 { share * x } else { 0.0 };
+                                            r.push(of(rk));
+                                            t.push(of(tk));
+                                        }
+                                        let (sum_r, sum_t) =
+                                            (r.iter().sum::<f64>(), t.iter().sum::<f64>());
+                                        for x in &mut r {
+                                            *x /= sum_r.max(f64::MIN_POSITIVE);
+                                        }
+                                        for x in &mut t {
+                                            *x /= sum_t.max(f64::MIN_POSITIVE);
+                                        }
+                                        parts = Some((r, t));
+                                        Response {
+                                            reflectance: sum_r,
+                                            transmittance: sum_t,
+                                        }
+                                    }),
+                            };
+                            let response = match answer {
                                 Ok(r) => r,
                                 Err(error) => {
-                                    record.end = match coating {
-                                        Coating::Curve(_) => End::OutsideCurve { face: face_index },
-                                        _ => End::MaterialUndefined { medium: to, error },
+                                    record.end = if is_curve {
+                                        End::OutsideCurve { face: face_index }
+                                    } else {
+                                        End::MaterialUndefined { medium: to, error }
                                     };
                                     return record;
                                 }
                             };
-                            if matches!(coating, Coating::Curve(_)) {
+                            if by_node.is_some() && ray.power <= 0.0 {
+                                record.end = End::OutsideCurve { face: face_index };
+                                return record;
+                            }
+                            let (reflected_shares, transmitted_shares) = parts
+                                .unwrap_or_else(|| (record.shares.clone(), record.shares.clone()));
+                            if is_curve {
                                 let c = incidence.cos_incidence;
                                 let invariant = n1 * (1.0 - c * c).max(0.0).sqrt();
                                 record.curve_incidences.push((face_index, invariant));
@@ -1121,6 +1357,7 @@ impl NonSequentialSystem {
                                     record.absorbed_power += ray.power * response.absorptance();
                                     record.reflected_power += ray.power * response.transmittance;
                                     ray.power *= response.reflectance;
+                                    record.shares = reflected_shares;
                                     ray.direction = reflect(ray.direction, normal);
                                     medium = from;
                                     continue;
@@ -1145,6 +1382,9 @@ impl NonSequentialSystem {
                                         medium: from,
                                         generation: branch.generation + usize::from(!splits),
                                         parent: Some(origin),
+                                        band: record.band,
+                                        shares: reflected_shares,
+                                        polarization: record.polarization,
                                         skip: skip.clone(),
                                     });
                                     record.split_power += reflected;
@@ -1153,6 +1393,7 @@ impl NonSequentialSystem {
                                 None => record.reflected_power += reflected,
                             }
                             ray.power *= response.transmittance;
+                            record.shares = transmitted_shares;
                             ray.direction = direction;
                             medium = to;
                         }
@@ -1171,17 +1412,22 @@ impl NonSequentialSystem {
     /// Traces many rays, and with splitting every ray split off them, and totals their
     /// power.
     pub fn trace_all(&self, rays: impl IntoIterator<Item = Ray>) -> (Vec<RayRecord>, Ledger) {
-        self.trace_all_from(rays.into_iter().map(|r| (r, self.start_medium)))
+        self.trace_launches(rays.into_iter().map(|ray| Launch {
+            ray,
+            medium: self.start_medium,
+            band: None,
+            polarization: None,
+        }))
     }
 
     /// As [`Self::trace_all`], each ray starting in its own medium (a source inside a
-    /// sample's layer).
-    pub fn trace_all_from(
+    /// sample's layer), with the band and the polarisation it carries.
+    pub fn trace_launches(
         &self,
-        rays: impl IntoIterator<Item = (Ray, usize)>,
+        launches: impl IntoIterator<Item = Launch>,
     ) -> (Vec<RayRecord>, Ledger) {
-        let rays: Vec<(Ray, usize)> = rays.into_iter().collect();
-        let trees = self.trace_trees(&rays);
+        let launches: Vec<Launch> = launches.into_iter().collect();
+        let trees = self.trace_trees(&launches);
         let mut ledger = Ledger::default();
         let mut records = Vec::with_capacity(trees.iter().map(Vec::len).sum());
         // Booked in the rays' order, so the sums do not depend on the threads.
@@ -1192,9 +1438,15 @@ impl NonSequentialSystem {
         (records, ledger)
     }
 
-    /// As [`Self::trace_tree`], the ray starting in `medium`.
-    fn trace_tree_from(&self, ray: Ray, medium: usize) -> Vec<RayRecord> {
-        let mut pending = vec![Branch::root(ray, medium)];
+    /// As [`Self::trace_tree`], for a launch.
+    fn trace_tree_from(&self, launch: Launch) -> Vec<RayRecord> {
+        let mut root = Branch::root(launch.ray, launch.medium);
+        root.band = launch.band.filter(|b| *b < self.bands.len());
+        root.shares = root
+            .band
+            .map_or_else(Vec::new, |b| self.bands[b].shares.clone());
+        root.polarization = launch.polarization;
+        let mut pending = vec![root];
         let mut tree = Vec::new();
         while let Some(branch) = pending.pop() {
             tree.push(self.trace_branch(branch, &mut pending, &[]).0);
@@ -1214,7 +1466,7 @@ impl NonSequentialSystem {
     }
 
     /// Every ray's tree, in the rays' order.
-    fn trace_trees(&self, rays: &[(Ray, usize)]) -> Vec<Vec<RayRecord>> {
+    fn trace_trees(&self, rays: &[Launch]) -> Vec<Vec<RayRecord>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let threads = self.thread_count(rays.len());
@@ -1223,17 +1475,17 @@ impl NonSequentialSystem {
             }
         }
         rays.iter()
-            .map(|&(r, m)| self.trace_tree_from(r, m))
+            .map(|&launch| self.trace_tree_from(launch))
             .collect()
     }
 
     /// Chunks of rays handed out to `threads` threads as they come free (rays differ a lot
     /// in cost: some leave at once, others split many times), put back in order.
     #[cfg(not(target_arch = "wasm32"))]
-    fn trace_trees_threaded(&self, rays: &[(Ray, usize)], threads: usize) -> Vec<Vec<RayRecord>> {
+    fn trace_trees_threaded(&self, rays: &[Launch], threads: usize) -> Vec<Vec<RayRecord>> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let chunk = rays.len().div_ceil(threads * CHUNKS_PER_THREAD).max(1);
-        let chunks: Vec<&[(Ray, usize)]> = rays.chunks(chunk).collect();
+        let chunks: Vec<&[Launch]> = rays.chunks(chunk).collect();
         let next = AtomicUsize::new(0);
         let mut done: Vec<(usize, Vec<Vec<RayRecord>>)> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads)
@@ -1245,7 +1497,7 @@ impl NonSequentialSystem {
                             let Some(part) = chunks.get(k) else {
                                 break;
                             };
-                            let trees = part.iter().map(|&(r, m)| self.trace_tree_from(r, m));
+                            let trees = part.iter().map(|&l| self.trace_tree_from(l));
                             out.push((k, trees.collect()));
                         }
                         out

@@ -472,6 +472,7 @@ pub fn parse(text: &str, sidecar: &Path, lookup: &MaterialLookup) -> Result<Scen
     let lookups = Lookups {
         materials: lookup,
         curves: &crate::coatings::no_curves,
+        spectra: &crate::scene_file::no_spectra,
         library: &library,
     };
     read(text, sidecar, &lookups).map(|read| read.scene)
@@ -772,9 +773,15 @@ pub fn read_with_step(
             .curve(name)
             .map_or_else(|| (lookups.curves)(name), Ok)
     };
+    let merged_spectra = |name: &str| {
+        embedded
+            .spectrum(name)
+            .map_or_else(|| (lookups.spectra)(name), Ok)
+    };
     let lookups = &Lookups {
         materials: &merged_materials,
         curves: &merged_curves,
+        spectra: &merged_spectra,
         library: &merged_library,
     };
     let (lookup, library) = (lookups.materials, lookups.library);
@@ -1263,9 +1270,12 @@ pub fn read_with_step(
     let position = ["position", "axis", "frame"];
     for item in items(&root, "source")? {
         let frame = placement_frame(&item, bodies)?;
-        scene
-            .sources
-            .push(crate::scene_file::source(&item, &position, frame)?);
+        scene.sources.push(crate::scene_file::source(
+            &item,
+            &position,
+            frame,
+            lookups.spectra,
+        )?);
         let target = Target::Source(item.text("id")?.to_owned());
         scene
             .dofs

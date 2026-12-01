@@ -99,7 +99,9 @@ fn coatings(item: &Item, part: Option<&Part>) -> Result<[CoatingSpec; 2], FileEr
             given[0]
         )));
     }
-    let whole = if let Some(curve) = item.table.get("curve") {
+    let whole = if let Some(Value::Table(pair)) = item.table.get("curve") {
+        Some(crate::coatings::pair_of(pair, context)?)
+    } else if let Some(curve) = item.table.get("curve") {
         let name = curve
             .as_str()
             .ok_or_else(|| error(format!("{context}: `curve` names an imported curve")))?;

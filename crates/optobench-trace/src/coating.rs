@@ -304,6 +304,47 @@ pub enum Coating {
     },
     /// An ideal filter: typed bands, not a real part.
     Bands(Arc<IdealBands>),
+    /// Measured R/T curves for s and p: a polarised source's light takes its own, other
+    /// light their average.
+    Pair(Arc<CurvePair>),
+}
+
+/// Linear polarisation relative to the plane of incidence of the tilted curves light
+/// meets. Not traced: the light keeps it (polarised ray tracing is out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polarization {
+    /// Across the plane of incidence.
+    S,
+    /// In it.
+    P,
+}
+
+/// The s and p curves of one coating.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvePair {
+    /// For s.
+    pub s: CoatingCurve,
+    /// For p.
+    pub p: CoatingCurve,
+    /// For light that is neither: their average.
+    pub average: CoatingCurve,
+}
+
+impl CurvePair {
+    /// The pair; `None` where the curves share no range or move differently with the angle.
+    pub fn new(s: CoatingCurve, p: CoatingCurve) -> Option<Self> {
+        let average = CoatingCurve::average(&s, &p)?;
+        Some(Self { s, p, average })
+    }
+
+    /// The curve for light of a polarisation.
+    pub fn of(&self, polarization: Option<Polarization>) -> &CoatingCurve {
+        match polarization {
+            Some(Polarization::S) => &self.s,
+            Some(Polarization::P) => &self.p,
+            None => &self.average,
+        }
+    }
 }
 
 /// An ideal filter or dichroic: one transmittance inside its pass bands, another outside,
@@ -336,6 +377,7 @@ impl PartialEq for Coating {
             (Coating::Stack(a), Coating::Stack(b)) => Arc::ptr_eq(a, b),
             (Coating::Curve(a), Coating::Curve(b)) => Arc::ptr_eq(a, b),
             (Coating::Bands(a), Coating::Bands(b)) => a == b,
+            (Coating::Pair(a), Coating::Pair(b)) => Arc::ptr_eq(a, b),
             (
                 Coating::Constant {
                     reflectance: r1,
@@ -435,9 +477,55 @@ impl Coating {
         }
     }
 
-    /// The coating's response to light arriving as described.
+    /// The R/T curve that light of a polarisation meets, if the coating is one or a pair.
+    pub fn curve(&self, polarization: Option<Polarization>) -> Option<&CoatingCurve> {
+        match self {
+            Coating::Curve(curve) => Some(curve),
+            Coating::Pair(pair) => Some(pair.of(polarization)),
+            _ => None,
+        }
+    }
+
+    /// Whether its response depends on the wavelength alone (besides the polarisation): a
+    /// curve that does not move with the angle, ideal bands.
+    pub fn by_wavelength_alone(&self) -> bool {
+        match self {
+            Coating::Bands(_) => true,
+            other => other
+                .curve(None)
+                .is_some_and(|curve| curve.angle_shift().is_none()),
+        }
+    }
+
+    /// As [`Self::response`], for light of a polarisation.
+    pub fn response_to(
+        &self,
+        incidence: &Incidence,
+        polarization: Option<Polarization>,
+    ) -> Result<Response, MaterialError> {
+        match (self, polarization) {
+            (Coating::Pair(pair), Some(_)) => {
+                let curve = pair.of(polarization);
+                let sin = (1.0 - incidence.cos_incidence * incidence.cos_incidence)
+                    .max(0.0)
+                    .sqrt();
+                let (reflectance, transmittance) =
+                    curve.at_incidence(incidence.wavelength, incidence.index_from * sin)?;
+                Ok(Response {
+                    reflectance,
+                    transmittance,
+                })
+            }
+            _ => self.response(incidence),
+        }
+    }
+
+    /// The coating's response to (unpolarised) light arriving as described.
     pub fn response(&self, incidence: &Incidence) -> Result<Response, MaterialError> {
         Ok(match self {
+            Coating::Pair(pair) => {
+                return Coating::Curve(Arc::new(pair.average.clone())).response(incidence);
+            }
             Coating::Uncoated => {
                 let f = fresnel_power(
                     incidence.cos_incidence,

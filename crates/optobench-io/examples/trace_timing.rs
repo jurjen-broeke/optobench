@@ -15,6 +15,7 @@ fn main() {
     let lookups = optobench_io::scene_file::Lookups {
         materials: &lookup,
         curves: &optobench_io::coatings::no_curves,
+        spectra: &optobench_io::scene_file::no_spectra,
         library: &library,
     };
     let start = Instant::now();

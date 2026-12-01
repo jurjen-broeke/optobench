@@ -15,6 +15,8 @@ fn beam(frame: Frame, diameter: f64) -> Source {
         power: 1.0,
         rings: 6,
         spectrum: vec![],
+        table: None,
+        polarization: None,
         pulse: None,
     }
 }
@@ -192,6 +194,8 @@ fn tube_clips_the_wide_part_of_a_cone() {
             power: 1.0,
             rings: 8,
             spectrum: vec![],
+            table: None,
+            polarization: None,
             pulse: None,
         }],
         proxies: vec![Proxy {
@@ -283,6 +287,8 @@ fn source(kind: SourceKind, rings: usize) -> Source {
         power: 1.0,
         rings,
         spectrum: vec![],
+        table: None,
+        polarization: None,
         pulse: None,
     }
 }

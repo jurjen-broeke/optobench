@@ -137,6 +137,15 @@ fn curve_warnings(traced: &optobench_scene::SceneTrace) -> Vec<String> {
                 nm(u.range.1),
             ));
         }
+        if let Some((wavelength, r, t)) = u.averaged {
+            let (low, high) = optobench_trace::coating::polarization_bounds(r);
+            let (low_t, high_t) = optobench_trace::coating::polarization_bounds(t);
+            out.push(format!(
+                "`{}`: polarised light meets {curve}, known only as the average of s and p: at {} nm R {r:.4} may be {low:.4} to {high:.4} (T {low_t:.4} to {high_t:.4}); import the s and p curves",
+                u.id,
+                nm(wavelength),
+            ));
+        }
         if let (Some(off), Some(angle)) = (u.off_angle(), u.angle) {
             if off.to_degrees() > CURVE_ANGLE_LIMIT + 1e-9 {
                 out.push(format!(
@@ -300,9 +309,14 @@ pub(crate) fn load_text(
         Some(root) => optobench_io::curves::load(root, name),
         None => optobench_io::coatings::no_curves(name),
     };
+    let spectra = |name: &str| match &data {
+        Some(root) => optobench_io::curves::load_source(root, name),
+        None => scene_file::no_spectra(name),
+    };
     let lookups = scene_file::Lookups {
         materials: &lookup,
         curves: &curves,
+        spectra: &spectra,
         library: &library,
     };
     let step = text(parameters, "step")?.map(Path::new);
@@ -992,9 +1006,14 @@ pub(crate) fn export_placements(parameters: &Parameters) -> Result<Value, Comman
         Some(root) => optobench_io::curves::load(root, name),
         None => optobench_io::coatings::no_curves(name),
     };
+    let spectra = |name: &str| match &data {
+        Some(root) => optobench_io::curves::load_source(root, name),
+        None => scene_file::no_spectra(name),
+    };
     let lookups = scene_file::Lookups {
         materials: &lookup,
         curves: &curves,
+        spectra: &spectra,
         library: &library,
     };
     let scene =
