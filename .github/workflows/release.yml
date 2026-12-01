@@ -1,6 +1,7 @@
 # Release builds (AGENTS.md, Versions). When a push to main raises `version` in the root
 # Cargo.toml, this builds `optobench` (command line) and `optobench-ui` (window) for Linux,
-# macOS (one universal build, Apple silicon and Intel in each binary) and Windows and
+# macOS (one universal build, Apple silicon and Intel in each binary; as an archive and as
+# a disk image with the application, .github/macos) and Windows and
 # publishes them as the GitHub release `v<version>`, with that
 # version's CHANGELOG section as its notes. A version that already has a release is left
 # alone, so pushes that touch Cargo.toml for other reasons build nothing.
@@ -16,7 +17,7 @@ on:
     branches: [main]
     paths: [Cargo.toml]
   pull_request:
-    paths: [.github/workflows/release.yml, about.toml, about.hbs]
+    paths: [.github/workflows/release.yml, ".github/macos/**", about.toml, about.hbs]
   workflow_dispatch:
 
 concurrency:
@@ -176,6 +177,13 @@ jobs:
           fi
           rm -r "$NAME"
           ls -l
+      - name: Disk image
+        if: matrix.target == 'universal-apple-darwin'
+        env:
+          NAME: optobench-${{ needs.version.outputs.version }}-${{ matrix.name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: .github/macos/dmg.sh "$VERSION" "target/$TARGET/release" . "dist/$NAME.dmg"
       - name: Smoke test
         env:
           TARGET: ${{ matrix.target }}
@@ -218,9 +226,14 @@ jobs:
           cat >> notes.md <<'EOF'
 
           Each archive holds `optobench` (command line) and `optobench-ui` (window). The
-          macOS archive is universal: it runs on Apple silicon and Intel Macs. The
-          binaries are not signed: on macOS, remove the quarantine flag with
-          `xattr -d com.apple.quarantine optobench optobench-ui` before the first start.
+          macOS downloads are universal: they run on Apple silicon and Intel Macs.
+
+          On macOS, open the `.dmg` and drag optobench to Applications (the command line
+          is in it: `/Applications/optobench.app/Contents/MacOS/optobench`). The builds
+          are not notarised by Apple, so macOS refuses the first start: allow it under
+          System Settings, Privacy & Security, "Open Anyway", or run
+          `xattr -dr com.apple.quarantine /Applications/optobench.app`. For the archive:
+          `xattr -d com.apple.quarantine optobench optobench-ui`.
           EOF
           cat notes.md
       - name: Create the release
