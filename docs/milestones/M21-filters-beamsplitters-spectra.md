@@ -232,7 +232,7 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 - [x] The angle model of the method, in traces too, for curves imported with an effective
       index and its source
 - [x] s and p curves imported with their polarisation and measured as a pair (`s`, `p` of
-      `curve-properties`); a polarised source in a trace comes with M21c
+      `curve-properties`); a polarised source in a trace came with M21c
 - [x] The warning beyond 5° from the curve's angle for curves without an effective index, in
       `trace` (the main paths' light; a curve that does not say its angle gets none)
 - [ ] Curves shown in the window (M21h's curve view; the import's warnings are)
@@ -282,11 +282,23 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21c Sources
 
-- [ ] `spectrum_table` (relative, W/nm) beside the lines of `spectrum`, from a file the
-      user imports or in the design, with its `source`; a laser's line width
-- [ ] LED and lamp sources use it; pulsed and PSF calculations go on refusing a spectrum
-- [ ] The wavelengths to trace chosen from the spectrum and the curves in the scene; the
-      path folding of the method in `optobench-analysis`
+- [x] `spectrum_table` (relative, W/nm) beside the lines of `spectrum`, from a file the
+      user imports (`import-curve`, kind source) or in the design, with its `source`; kept
+      by `embed`; a laser's line width (`line_width_nm`, a Gaussian's FWHM)
+- [x] LED and lamp sources use it (any kind of source may); pulsed, PSF and field
+      calculations go on refusing a spectrum, a line width included
+- [x] The wavelengths to trace chosen from the spectrum (bands of at most 20 nm, `step_nm`)
+      and the nodes of each band from the spectrum and the curves in the scene, at most
+      1 nm apart (`optobench_scene::spectrum`)
+- [x] The folding, done in the tracer rather than afterwards: each ray carries its band's
+      nodes and every curve it meets acts on each of them, so splitting, its cutoff, the
+      power ledger and light outside a curve are right for the whole spectrum. A detector's
+      result holds its spectrum (`DetectorResult::spectra`); reporting it is M21d's. Other
+      filters on the same geometry are traced again (M21g decides whether that is enough)
+- [x] A polarised source (`polarization`, from M21a) with s and p curves
+      (`curve = { s = …, p = … }`); with only an average it is used, and `trace` warns with
+      the bounds. Bare and constant faces go on treating light as unpolarised
+- [ ] A source's spectrum chosen in the window (M21h)
 
 ## M21d The light at the sample
 
@@ -421,8 +433,10 @@ web tools are not used for reference values (AGENTS.md, clean-room).
 - [x] b: a cube reflects R and transmits T (1 − R) per face as by hand; `[[cube]]` equals
       separate elements; the substrate's shift t sin θ (1 − cos θ / √(n² − sin² θ)); power
       conserved to 1e-9; every existing golden result unchanged
-- [ ] c: path folding against a trace at every grid wavelength, with dispersion: to 1e-9
-      where the index is constant, else the difference reported
+- [x] c: a carried spectrum against a trace at the grid's wavelengths (every seventh), one by
+      one, with curves that move with the angle too: to 1e-9 where the index is constant;
+      with dispersion the difference reported (a fused-silica window: 1.6e-5 for 80 nm in
+      one band, of second order in the band's width)
 - [ ] d: LED spectrum × exciter × beamsplitter × objective, folded by hand; a passive
       detector changes no other result
 - [ ] e: exciter and emitter of OD 6 in series with a known reflector: the leak to 1e-9

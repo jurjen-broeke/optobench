@@ -171,7 +171,7 @@ fn pulse_path_to(scene: &Scene, source: usize, wanted: Option<usize>) -> Result<
     let pulse = src
         .pulse
         .ok_or_else(|| format!("source `{}` is not pulsed (no `pulse`)", src.id))?;
-    if !src.spectrum.is_empty() {
+    if src.has_spectrum() {
         return Err(format!(
             "source `{}` has a spectrum; the pulse is followed at one wavelength",
             src.id

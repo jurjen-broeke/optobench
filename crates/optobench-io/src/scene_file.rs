@@ -23,6 +23,14 @@
 //!                                   # "fiber", "led", "isotropic" (below)
 //! wavelength_um = 0.633             # optional when spectrum is given
 //! spectrum = [[0.488, 1.0], [0.561, 3.0]]  # optional lines [µm, weight]: power shared by weight
+//! # spectrum_table = { curve = "led-470" }   # instead: a continuous spectrum, an imported
+//!                                   # source's (`import-curve`, kind source) or here:
+//! # spectrum_table = { points = [[0.45, 0.1], [0.47, 1.0], [0.5, 0.0]], source = "…" }
+//!                                   # relative power per nm, linear between; traced in bands
+//!                                   # of at most `step_nm` (default 20), the curves met
+//!                                   # acting on every nm or less (`optobench_scene::spectrum`)
+//! # line_width_nm = 1.0             # or a laser's line: the FWHM of a Gaussian
+//! polarization = "s"                # optional, "s" or "p" at tilted curves given for s and p
 //! power_w = 0.001
 //! diameter = 2.0
 //! rings = 6                         # optional sampling, default 6
@@ -236,10 +244,12 @@ use crate::coatings::CurveLookup;
 use optobench_materials::{Medium, Spectrum, Turbid};
 use optobench_math::{Frame, Vec3, radians_from_degrees};
 use optobench_scene::layout::{PlanarLayout, TableLayout};
+use optobench_scene::spectrum::SourceSpectrum;
 use optobench_scene::{
     Detector, Element, ElementKind, LensSurface, Proxy, ProxyKind, Scene, Source, SourceKind,
 };
 use optobench_trace::Coating;
+use optobench_trace::coating::Polarization;
 use toml::{Table, Value};
 
 use crate::{FORMAT_PREFIX, FORMAT_VERSION};
@@ -591,6 +601,7 @@ pub(crate) fn source(
     item: &Item,
     placement_keys: &[&'static str],
     frame: Frame,
+    spectra: &SpectrumLookup,
 ) -> Result<Source, FileError> {
     let kind = item.text("kind")?;
     let (specific, default_rings): (&[&'static str], f64) = match kind {
@@ -614,6 +625,9 @@ pub(crate) fn source(
         "power_w",
         "rings",
         "spectrum",
+        "spectrum_table",
+        "line_width_nm",
+        "polarization",
         "pulse",
         "dof",
     ];
@@ -722,16 +736,37 @@ pub(crate) fn source(
             item.context
         )));
     }
-    let wavelength = match (item.table.get("wavelength_um"), spectrum.first()) {
-        (Some(_), _) => item.positive("wavelength_um")?,
-        (None, Some(&(w, _))) => w,
-        (None, None) => {
+    let table = source_table(item, spectra)?;
+    let wavelength = match (item.table.get("wavelength_um"), spectrum.first(), &table) {
+        (Some(_), _, _) => item.positive("wavelength_um")?,
+        (None, Some(&(w, _)), _) => w,
+        // Its mean, for what is said at one wavelength.
+        (None, None, Some(table)) => table.lines().iter().map(|(w, share)| w * share).sum(),
+        (None, None, None) => {
             return Err(error(format!(
-                "{}: missing `wavelength_um` (or a `spectrum`)",
+                "{}: missing `wavelength_um` (or a `spectrum` or `spectrum_table`)",
                 item.context
             )));
         }
     };
+    let polarization = match item.table.get("polarization").map(Value::as_str) {
+        None => None,
+        Some(Some("s")) => Some(Polarization::S),
+        Some(Some("p")) => Some(Polarization::P),
+        Some(_) => {
+            return Err(error(format!(
+                "{}: `polarization` is \"s\" or \"p\" (left out: neither)",
+                item.context
+            )));
+        }
+    };
+    let pulse = pulse(item)?;
+    if pulse.is_some() && table.is_some() {
+        return Err(error(format!(
+            "{}: a pulsed source has one wavelength; no `spectrum_table` or `line_width_nm`",
+            item.context
+        )));
+    }
     Ok(Source {
         id: item.text("id")?.to_owned(),
         frame,
@@ -740,8 +775,116 @@ pub(crate) fn source(
         power: item.positive("power_w")?,
         rings: whole("rings", default_rings)?,
         spectrum,
-        pulse: pulse(item)?,
+        table,
+        polarization,
+        pulse,
     })
+}
+
+/// A source's continuous spectrum: `spectrum_table`, its points here or an imported
+/// source's by name, or `line_width_nm`, a laser's.
+fn source_table(
+    item: &Item,
+    spectra: &SpectrumLookup,
+) -> Result<Option<SourceSpectrum>, FileError> {
+    let context = &item.context;
+    let given: Vec<&str> = ["spectrum", "spectrum_table", "line_width_nm"]
+        .into_iter()
+        .filter(|k| item.table.contains_key(*k))
+        .collect();
+    if given.len() > 1 {
+        return Err(error(format!(
+            "{context}: give one of `{}`",
+            given.join("`, `")
+        )));
+    }
+    if item.table.contains_key("line_width_nm") {
+        let width = item.positive("line_width_nm")? / 1e3;
+        let centre = item.positive("wavelength_um")?;
+        return SourceSpectrum::line(centre, width)
+            .map(Some)
+            .ok_or_else(|| {
+                error(format!(
+                    "{context}: a line of that width reaches below no wavelength"
+                ))
+            });
+    }
+    let Some(value) = item.table.get("spectrum_table") else {
+        return Ok(None);
+    };
+    if item.table.contains_key("wavelength_um") {
+        return Err(error(format!(
+            "{context}: a `spectrum_table` has its own wavelengths; no `wavelength_um`"
+        )));
+    }
+    let table = value.as_table().ok_or_else(|| {
+        error(format!(
+            "{context}: `spectrum_table` is {{ curve = \"<name>\" }} or {{ points = [[wavelength_um, value], …], source = \"…\" }}"
+        ))
+    })?;
+    let context = format!("{context} spectrum_table");
+    check_keys(table, &["curve", "points", "source", "step_nm"], &context)?;
+    let inner = Item {
+        table,
+        context: context.clone(),
+    };
+    let (points, origin) = match (table.get("curve"), table.get("points")) {
+        (Some(_), None) => {
+            if table.contains_key("source") {
+                return Err(error(format!(
+                    "{context}: an imported spectrum has its own `source`"
+                )));
+            }
+            let name = inner.text("curve")?;
+            let points = spectra(name).map_err(|e| error(format!("{context}: {e}")))?;
+            (points, name.to_owned())
+        }
+        (None, Some(rows)) => {
+            let points = rows
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter()
+                        .map(|row| match row.as_array().map(Vec::as_slice) {
+                            Some([w, v]) => Some((
+                                inner.number_of(w, "points").ok()?,
+                                inner.number_of(v, "points").ok()?,
+                            )),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| {
+                    error(format!(
+                        "{context}: `points` is a list of [wavelength_um, relative power per nm]"
+                    ))
+                })?;
+            let source = inner.text("source")?;
+            if source.trim().is_empty() {
+                return Err(error(format!(
+                    "{context}: say where it comes from (`source`)"
+                )));
+            }
+            (points, source.to_owned())
+        }
+        _ => {
+            return Err(error(format!("{context}: give `curve` or `points`")));
+        }
+    };
+    let mut spectrum = SourceSpectrum::new(points, origin).ok_or_else(|| {
+        error(format!(
+            "{context}: two points or more, the wavelengths increasing, no value below zero and some light"
+        ))
+    })?;
+    if table.contains_key("step_nm") {
+        spectrum.step = inner.positive("step_nm")? / 1e3;
+        let (low, high) = spectrum.range();
+        if (high - low) / spectrum.step > 2000.0 {
+            return Err(error(format!(
+                "{context}: `step_nm` makes more than 2000 bands"
+            )));
+        }
+    }
+    Ok(Some(spectrum))
 }
 
 /// A source's `pulse = { repetition_rate_mhz, width_fs, shape, prechirp_fs2 }`.
@@ -1602,17 +1745,31 @@ pub fn parse(text: &str, lookup: &MaterialLookup) -> Result<Scene, FileError> {
         &Lookups {
             materials: lookup,
             curves: &crate::coatings::no_curves,
+            spectra: &no_spectra,
             library: &library,
         },
     )
 }
 
-/// Where files find what they name: materials, R/T curves and library parts.
+/// Looks up an imported source's spectrum by name: (wavelength µm, relative power per nm).
+pub type SpectrumLookup<'a> = dyn Fn(&str) -> Result<Vec<(f64, f64)>, String> + 'a;
+
+/// A lookup for files read without a library: every spectrum is missing.
+pub fn no_spectra(name: &str) -> Result<Vec<(f64, f64)>, String> {
+    Err(format!(
+        "no spectrum `{name}`: no data directory is set to look for imported ones"
+    ))
+}
+
+/// Where files find what they name: materials, R/T curves, sources' spectra and library
+/// parts.
 pub struct Lookups<'a> {
     /// Materials by name.
     pub materials: &'a MaterialLookup<'a>,
     /// Imported R/T curves by name.
     pub curves: &'a CurveLookup<'a>,
+    /// Imported sources' spectra by name.
+    pub spectra: &'a SpectrumLookup<'a>,
     /// The parts library.
     pub library: &'a Library,
 }
@@ -1639,9 +1796,15 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             .curve(name)
             .map_or_else(|| (lookups.curves)(name), Ok)
     };
+    let merged_spectra = |name: &str| {
+        embedded
+            .spectrum(name)
+            .map_or_else(|| (lookups.spectra)(name), Ok)
+    };
     let lookups = &Lookups {
         materials: &merged_materials,
         curves: &merged_curves,
+        spectra: &merged_spectra,
         library: &merged_library,
     };
     let (lookup, library) = (lookups.materials, lookups.library);
@@ -1797,6 +1960,7 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             &item,
             &with(position, &["offset", "reversed"]),
             frame,
+            lookups.spectra,
         )?);
         let target = Target::Source(item.text("id")?.to_owned());
         scene

@@ -34,6 +34,7 @@ enum Found {
 struct Used {
     materials: BTreeMap<String, Found>,
     curves: BTreeMap<String, Found>,
+    spectra: BTreeMap<String, Found>,
 }
 
 /// Reads a design (without its `[resolved]` section) with the user's data first and the
@@ -86,9 +87,30 @@ fn trace_uses(
             }),
         }
     };
+    let spectrum_lookup = |name: &str| {
+        let from_data = match data {
+            Some(root) => curves::load_source(root, name),
+            None => scene_file::no_spectra(name),
+        };
+        match from_data {
+            Ok(points) => {
+                used.borrow_mut()
+                    .spectra
+                    .insert(name.to_owned(), Found::Data);
+                Ok(points)
+            }
+            Err(e) => old.spectrum(name).map_or(Err(e), |points| {
+                used.borrow_mut()
+                    .spectra
+                    .insert(name.to_owned(), Found::Embedded);
+                Ok(points)
+            }),
+        }
+    };
     let lookups = Lookups {
         materials: &materials,
         curves: &curve_lookup,
+        spectra: &spectrum_lookup,
         library,
     };
     let at = |e: optobench_io::scene_file::FileError| failed(format!("{}: {e}", path.display()));
@@ -268,6 +290,47 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
             }
         }
     }
+    let mut spectrum_entries: Vec<(String, Table)> = Vec::new();
+    for (name, found) in &used.spectra {
+        match (found, &data) {
+            (Found::Data, Some(root)) => {
+                let record = curves::record(root, name).map_err(failed)?;
+                if record["redistribute"] != true && !include_restricted {
+                    not_embedded.push(json!({
+                        "kind": "spectrum",
+                        "name": name,
+                        "source": text_of(&record, "source"),
+                        "reason": "its source does not allow redistribution (redistribute = false)",
+                    }));
+                    continue;
+                }
+                let points = curves::load_source(root, name).map_err(failed)?;
+                let mut table = Table::new();
+                table.insert("sha256".into(), Toml::String(text_of(&record, "sha256")));
+                table.insert("source".into(), Toml::String(text_of(&record, "source")));
+                table.insert(
+                    "redistribute".into(),
+                    Toml::Boolean(record["redistribute"] == true),
+                );
+                table.insert(
+                    "points".into(),
+                    Toml::Array(
+                        points
+                            .iter()
+                            .map(|&(w, v)| Toml::Array(vec![Toml::Float(w), Toml::Float(v)]))
+                            .collect(),
+                    ),
+                );
+                spectrum_entries.push((name.clone(), table));
+            }
+            _ => {
+                if let Some(entry) = old.spectra.iter().find(|e| &e.name == name) {
+                    carried.push(json!({ "kind": "spectrum", "name": name }));
+                    spectrum_entries.push((name.clone(), entry.table.clone()));
+                }
+            }
+        }
+    }
     let mut material_entries: Vec<(String, Table)> = Vec::new();
     for (name, found) in &used.materials {
         match (found, &data) {
@@ -302,13 +365,16 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
 
     let mut new_text = body.trim_end().to_owned();
     new_text.push('\n');
-    let nothing =
-        part_entries.is_empty() && curve_entries.is_empty() && material_entries.is_empty();
+    let nothing = part_entries.is_empty()
+        && curve_entries.is_empty()
+        && spectrum_entries.is_empty()
+        && material_entries.is_empty();
     if !nothing {
         new_text.push('\n');
         new_text.push_str(&resolved::write(
             &part_entries,
             &curve_entries,
+            &spectrum_entries,
             &material_entries,
         ));
     }
@@ -319,6 +385,7 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
     let alone = Lookups {
         materials: &bundled_only,
         curves: &optobench_io::coatings::no_curves,
+        spectra: &scene_file::no_spectra,
         library: &no_library,
     };
     let standalone = match sidecar::kind_of(&new_text).as_deref() {
@@ -332,6 +399,7 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
         "embedded": {
             "parts": names(&part_entries),
             "curves": names(&curve_entries),
+            "spectra": names(&spectrum_entries),
             "materials": names(&material_entries),
         },
         "carried_over": carried,
@@ -372,6 +440,14 @@ pub(crate) fn compare(text: &str, data: Option<&Path>) -> Result<Value, CommandE
             .and_then(|root| curves::record(root, &e.name).ok())
             .map(|r| text_of(&r, "sha256"));
         out.push(json!({ "kind": "curve", "name": e.name, "library": status(theirs, &e.sha256) }));
+    }
+    for e in &embedded.spectra {
+        let theirs = data
+            .and_then(|root| curves::record(root, &e.name).ok())
+            .map(|r| text_of(&r, "sha256"));
+        out.push(
+            json!({ "kind": "spectrum", "name": e.name, "library": status(theirs, &e.sha256) }),
+        );
     }
     for e in &embedded.materials {
         let theirs = data

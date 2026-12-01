@@ -414,7 +414,7 @@ fn events(
 /// Carries a source's field to a detector through the scene (see the module's notes).
 pub fn run(scene: &Scene, request: &Request) -> Result<Outcome, String> {
     let src = scene.sources.get(request.source).ok_or("no such source")?;
-    if !src.spectrum.is_empty() {
+    if src.has_spectrum() {
         return Err(format!(
             "source `{}` has a spectrum; a field is for one wavelength",
             src.id

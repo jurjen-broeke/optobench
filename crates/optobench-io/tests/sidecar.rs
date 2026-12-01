@@ -66,6 +66,8 @@ fn step_lens_traces_like_the_same_lens_defined_inline() {
             power: 0.001,
             rings: 6,
             spectrum: vec![],
+            table: None,
+            polarization: None,
             pulse: None,
         }],
         proxies: vec![],
@@ -248,6 +250,7 @@ fn library_part_coatings_land_on_their_own_faces() {
     let lookups = Lookups {
         materials: &materials,
         curves: &curves,
+        spectra: &optobench_io::scene_file::no_spectra,
         library: &library,
     };
     let text = "format = \"optobench/1\"\nkind = \"sidecar\"\nstep = \"cage-relay.step\"\n";

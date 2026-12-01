@@ -18,6 +18,14 @@
 //!   [0.3, 0.988, 0.012],
 //! ]
 //!
+//! [resolved.spectrum."led-470"]    # a source's
+//! sha256 = "…"
+//! source = "…"
+//! redistribute = false
+//! points = [                       # [wavelength µm, relative power per nm]
+//!   [0.45, 0.1],
+//! ]
+//!
 //! [resolved.material."n-bk7"]
 //! sha256 = "…"
 //! source = "refractiveindex.info"
@@ -57,6 +65,8 @@ pub struct Embedded {
     pub parts: Vec<Entry<Part>>,
     /// R/T curves.
     pub curves: Vec<Entry<CoatingCurve>>,
+    /// Sources' spectra: (wavelength µm, relative power per nm).
+    pub spectra: Vec<Entry<Vec<(f64, f64)>>>,
     /// Materials.
     pub materials: Vec<Entry<Medium>>,
 }
@@ -92,7 +102,11 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
     let resolved = value
         .as_table()
         .ok_or_else(|| error("[resolved] must be a table"))?;
-    check_keys(resolved, &["part", "curve", "material"], "[resolved]")?;
+    check_keys(
+        resolved,
+        &["part", "curve", "spectrum", "material"],
+        "[resolved]",
+    )?;
     let mut embedded = Embedded::default();
     for (name, table) in entries(resolved, "part")? {
         let context = format!("[resolved.part.\"{name}\"]");
@@ -184,6 +198,40 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
             table: table.clone(),
         });
     }
+    for (name, table) in entries(resolved, "spectrum")? {
+        let context = format!("[resolved.spectrum.\"{name}\"]");
+        check_keys(
+            table,
+            &["sha256", "source", "redistribute", "points"],
+            &context,
+        )?;
+        let points = table
+            .get("points")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        let number =
+                            |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+                        match row.as_array().map(Vec::as_slice) {
+                            Some([w, v]) => Some((number(w)?, number(v)?)),
+                            _ => None,
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| {
+                error(format!(
+                    "{context}: `points` is a list of [wavelength_um, relative power per nm]"
+                ))
+            })?;
+        embedded.spectra.push(Entry {
+            name: name.clone(),
+            value: points,
+            sha256: checksum(table, &context)?,
+            table: table.clone(),
+        });
+    }
     for (name, table) in entries(resolved, "material")? {
         let context = format!("[resolved.material.\"{name}\"]");
         check_keys(
@@ -217,6 +265,14 @@ impl Embedded {
     /// The embedded material of this name.
     pub fn material(&self, name: &str) -> Option<Medium> {
         self.materials
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.value.clone())
+    }
+
+    /// The embedded spectrum of this name.
+    pub fn spectrum(&self, name: &str) -> Option<Vec<(f64, f64)>> {
+        self.spectra
             .iter()
             .find(|e| e.name == name)
             .map(|e| e.value.clone())
@@ -312,10 +368,16 @@ fn quoted(key: &str) -> String {
 pub fn write(
     parts: &[(String, Table)],
     curves: &[(String, Table)],
+    spectra: &[(String, Table)],
     materials: &[(String, Table)],
 ) -> String {
     let mut out = String::from(COMMENT);
-    for (kind, list) in [("part", parts), ("curve", curves), ("material", materials)] {
+    for (kind, list) in [
+        ("part", parts),
+        ("curve", curves),
+        ("spectrum", spectra),
+        ("material", materials),
+    ] {
         for (name, table) in list {
             out.push_str(&format!("\n[resolved.{kind}.{}]\n", quoted(name)));
             for (key, value) in table {
@@ -380,7 +442,7 @@ mod tests {
                     .collect(),
             ),
         );
-        let text = write(&[], &[("my curve".into(), curve)], &[]);
+        let text = write(&[], &[("my curve".into(), curve)], &[], &[]);
         let root: Table = text.parse().expect("valid TOML");
         let embedded = read(&root).expect("reads");
         assert_eq!(embedded.curves[0].name, "my curve");

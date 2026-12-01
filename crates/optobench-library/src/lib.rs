@@ -144,6 +144,13 @@ pub enum CoatingSpec {
         /// Transmitted fraction.
         transmittance: f64,
     },
+    /// Measured R/T curves for s and p, by their names in the library.
+    Pair {
+        /// For s.
+        s: String,
+        /// For p.
+        p: String,
+    },
     /// An ideal filter from typed bands (marked as ideal in results).
     Bands {
         /// The wavelengths it passes, (from, to) in µm; 0 and infinity for no limit.
@@ -161,7 +168,10 @@ impl CoatingSpec {
     pub fn covers_part(&self) -> bool {
         matches!(
             self,
-            CoatingSpec::Curve(_) | CoatingSpec::Constant { .. } | CoatingSpec::Bands { .. }
+            CoatingSpec::Curve(_)
+                | CoatingSpec::Pair { .. }
+                | CoatingSpec::Constant { .. }
+                | CoatingSpec::Bands { .. }
         )
     }
 }

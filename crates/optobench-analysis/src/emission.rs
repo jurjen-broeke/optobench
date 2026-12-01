@@ -175,16 +175,7 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
     let trace: SceneTrace = alone.trace_built(&built);
 
     // The lines and their share of the power, as `Scene::launch` shares it.
-    let lines: Vec<(f64, f64)> = if source.spectrum.is_empty() {
-        vec![(source.wavelength, 1.0)]
-    } else {
-        let total: f64 = source.spectrum.iter().map(|l| l.1).sum();
-        source
-            .spectrum
-            .iter()
-            .map(|&(w, p)| (w, p / total))
-            .collect()
-    };
+    let lines = source.lines();
     let cone = (1.0 - half_angle.min(core::f64::consts::PI).cos()) / 2.0;
     let mut emitted = Amount::default();
     let mut outside_cone = Amount::default();
@@ -249,6 +240,9 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
         }
         ends.absorbed_in_coatings
             .add(of((record.absorbed_power - bulk_absorbed).max(0.0)));
+        for (_, power, _) in &record.outside_curves {
+            ends.stopped.add(of(*power));
+        }
         ends.scattered.add(of(record.scattered_power));
         ends.reflected
             .add(of(record.reflected_power + record.below_cutoff_power));
@@ -377,16 +371,7 @@ pub fn budget_through(
     if points.is_empty() {
         return Err("no emitter places: the excited volume is empty".into());
     }
-    let lines: Vec<(f64, f64)> = if source.spectrum.is_empty() {
-        vec![(source.wavelength, 1.0)]
-    } else {
-        let total: f64 = source.spectrum.iter().map(|l| l.1).sum();
-        source
-            .spectrum
-            .iter()
-            .map(|&(w, p)| (w, p / total))
-            .collect()
-    };
+    let lines = source.lines();
     let energy: f64 = lines
         .iter()
         .map(|&(w, share)| share * PLANCK * LIGHT_SPEED / (w * 1e-6))

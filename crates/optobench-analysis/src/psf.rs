@@ -384,7 +384,7 @@ pub fn psf(
 ) -> Result<Psf, String> {
     let src = scene.sources.get(source).ok_or("no such source")?;
     let det = scene.detectors.get(detector).ok_or("no such detector")?;
-    if !src.spectrum.is_empty() {
+    if src.has_spectrum() {
         return Err(format!(
             "source `{}` has a spectrum; the PSF is for one wavelength",
             src.id
