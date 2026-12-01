@@ -9,6 +9,7 @@
 pub mod coatings;
 pub mod cubes;
 pub mod curves;
+pub mod dye_tables;
 pub mod edit;
 pub mod fpbase;
 pub mod graph;

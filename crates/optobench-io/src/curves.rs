@@ -228,7 +228,7 @@ fn note_number(notes: &[String], labels: &[&str]) -> Option<f64> {
 
 /// The cells of one line of delimited text: split on commas, semicolons or tabs (outside
 /// double quotes), else on spaces.
-fn cells(line: &str) -> Vec<String> {
+pub(crate) fn cells(line: &str) -> Vec<String> {
     if !line.contains([',', ';', '\t']) {
         return line.split_whitespace().map(str::to_owned).collect();
     }
@@ -352,7 +352,18 @@ fn read_lines(
         rows.iter()
             .take(100)
             .enumerate()
-            .find_map(|(i, r)| header_columns(r, options.kind).map(|h| (i, h)))
+            .filter_map(|(i, r)| header_columns(r, options.kind).map(|h| (i, h)))
+            // A title may say "wavelength" too: a header has numbers in its columns below it.
+            .find(|(i, (columns, _, _))| {
+                let numbers = |row: &&Vec<String>| {
+                    columns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| **c != Column::Skip)
+                        .all(|(k, _)| row.get(k).is_some_and(|c| c.trim().parse::<f64>().is_ok()))
+                };
+                rows[i + 1..].iter().filter(numbers).take(2).count() == 2
+            })
     } else {
         None
     };
@@ -705,6 +716,33 @@ fn import_bytes(
         if let Some(word) = said {
             warnings.push(format!(
                 "the file mentions \"{word}\" but was imported as a filter (R = 1 − T); for a detector's quantum efficiency import it with kind = \"detector\""
+            ));
+        }
+    }
+    // Several columns of values, and none named: the first is taken, and said so.
+    if let (true, true, Some(header)) = (
+        kind != Kind::Filter,
+        options.columns.is_none(),
+        &table.header,
+    ) {
+        let taken = table
+            .columns
+            .iter()
+            .position(|c| *c == Column::Transmittance)
+            .and_then(|k| header.get(k));
+        let others: Vec<&str> = header
+            .iter()
+            .filter(|h| {
+                !h.trim().is_empty()
+                    && Some(*h) != taken
+                    && !h.to_lowercase().contains("wavelength")
+            })
+            .map(String::as_str)
+            .collect();
+        if let (Some(taken), false) = (taken, others.is_empty()) {
+            warnings.push(format!(
+                "the file has several columns of values; `{taken}` was taken, not `{}`: choose with `columns`",
+                others.join("`, `")
             ));
         }
     }
@@ -1341,5 +1379,26 @@ mod tests {
         options.effective_index = Some((0.9, "too low".into()));
         assert!(bring(&options).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_title_with_the_word_wavelength_is_no_header() {
+        let text = "% Channel A (405nm) LED Single Wavelength (Some pE-1)\n% Source: www.example.com\n% By: A, B Ltd.\n\n400.0\t0\n400.1\t0.5\n400.2\t1\n";
+        let options = Options {
+            kind: Kind::Source,
+            ..Options::default()
+        };
+        let table = read_table(text, &options).expect("read");
+        assert!(table.header.is_none());
+        let expected = [(0.4, 0.0), (0.4001, 0.5), (0.4002, 1.0)];
+        assert_eq!(table.points.len(), expected.len());
+        for (p, (w, v)) in table.points.iter().zip(expected) {
+            assert!((p.0 - w).abs() < 1e-12 && (p.2 - v).abs() < 1e-12, "{p:?}");
+        }
+        // With a true header below the title, that one.
+        let headed = text.replace("\n\n400.0", "\nWavelength (nm)\tPower\n400.0");
+        let table = read_table(&headed, &options).expect("read");
+        assert_eq!(table.points.len(), 3);
+        assert!(table.header.is_some_and(|h| h[1] == "Power"));
     }
 }

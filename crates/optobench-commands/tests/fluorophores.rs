@@ -272,3 +272,95 @@ fn unusable_files_are_refused() {
             .contains("not JSON")
     );
 }
+
+#[test]
+fn a_fluorophore_comes_from_tables() {
+    let scratch = Scratch::new("tables");
+    let data = scratch.0.join("data").to_string_lossy().into_owned();
+    let csv = scratch.file(
+        "viewer.csv",
+        "wavelength,Dye (a) ex,Dye (a) em,Dye (b) ex,Dye (b) em\n460,0.5,,0.1,\n480,1.0,0.1,0.5,0.0\n500,0.25,1.0,1.0,0.2\n520,,0.3,0.2,1.0\n",
+    );
+    let design = scratch.file("design.optobench", DESIGN);
+    let base = json!({
+        "spectra": csv, "id": "dye", "source": "made up", "quantum_yield": 0.5,
+        "name": "Dye (a)", "extinction_coefficient": 50000, "append_to": design, "data_directory": data,
+    });
+    // The terms first, nothing stored or written.
+    let preview = run(base.clone()).expect("preview");
+    assert_eq!(preview["stored"], false);
+    assert!(
+        preview["notice"][0]
+            .as_str()
+            .is_some_and(|n| n.contains("own terms"))
+    );
+    assert_eq!(std::fs::read_to_string(&design).expect("read"), DESIGN);
+    let mut accepted = base.clone();
+    accepted["accept_licence"] = json!(true);
+    let r = run(accepted.clone()).expect("imported");
+    assert_eq!(r["fluorophore"]["excitation"]["column"], "Dye (a) ex");
+    assert_eq!(r["fluorophore"]["emission"]["peak_um"], 0.5);
+    let text = std::fs::read_to_string(&design).expect("read");
+    let lookup = |name: &str| material(None, name);
+    let scene = parse(&text, &lookup).expect("reads");
+    let dye = &scene.fluorophores[0];
+    assert_eq!((dye.id.as_str(), dye.quantum_yield), ("dye", 0.5));
+    // σ₁ = 1000 ln 10 ε / N_A cm², ×100 to mm², half of it at 460 nm.
+    let peak = 1000.0 * 10f64.ln() * 50000.0 / 6.022_140_76e23 * 100.0;
+    let at = |w: f64| {
+        dye.one_photon
+            .as_ref()
+            .expect("there")
+            .at(w)
+            .expect("in range")
+    };
+    assert!((at(0.48) / peak - 1.0).abs() < 1e-12 && (at(0.46) / peak - 0.5).abs() < 1e-12);
+    // Again, the id is taken.
+    assert!(run(accepted).is_err_and(|e| e.contains("already has")));
+    // Two plain files; without an extinction coefficient the excitation is only kept.
+    let abs = scratch.file(
+        "abs.txt",
+        "% Dye\r\n% Source: a, b\r\n\r\n400.0\t0\r\n450.0\t1\r\n500.0\t0\r\n",
+    );
+    let em = scratch.file(
+        "em.txt",
+        "% Dye\r\n\r\n500.0\t0\r\n550.0\t2\r\n600.0\t0\r\n",
+    );
+    let plain = json!({ "spectra": abs, "emission": em, "id": "plain", "source": "made up", "quantum_yield": 0.2, "data_directory": data });
+    let r = run(plain.clone()).expect("preview");
+    let entry = r["entry"].as_str().expect("text");
+    assert!(
+        entry.contains("# excitation = ") && entry.contains("emission = "),
+        "{entry}"
+    );
+    assert_eq!(
+        r["fluorophore"]["missing"],
+        json!(["extinction coefficient"])
+    );
+    // Mistakes are named.
+    for (change, why) in [
+        (json!({ "name": Value::Null }), "several columns fit"),
+        (json!({ "emission_column": "x" }), "`x`"),
+        (json!({ "quantum_yield": 1.5 }), "quantum_yield"),
+        (json!({ "source": " " }), "source"),
+        (json!({ "two_photon": "x" }), "two_photon"),
+    ] {
+        let mut p = base.clone();
+        for (k, v) in change.as_object().expect("an object") {
+            if v.is_null() {
+                p.as_object_mut().expect("an object").remove(k);
+            } else {
+                p[k] = v.clone();
+            }
+        }
+        let said = run(p).expect_err("refused");
+        assert!(said.contains(why), "{said}");
+    }
+    let mut one = plain;
+    one.as_object_mut().expect("an object").remove("emission");
+    assert!(run(one).is_err_and(|e| e.contains("one spectrum")));
+    let json = scratch.file("spectra.json", SPECTRA);
+    assert!(
+        run(json!({ "spectra": json, "quantum_yield": 0.5 })).is_err_and(|e| e.contains("table"))
+    );
+}

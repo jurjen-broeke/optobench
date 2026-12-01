@@ -3,6 +3,16 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.16.0 (2026-12-01)
+
+- `import-fluorophore` reads tables too: the CSV FPbase's website exports, or plain two-column
+  text, with the columns found by name (several that fit are refused), and the quantum yield
+  and extinction coefficient given by the user with their source.
+- Fixed: `import-curve` took a title line with the word "wavelength" for the header, and then
+  found no numbers (CoolLED's LED spectra).
+- `import-curve` warns when a detector's, source's or actuator's file has several columns of
+  values and none was chosen.
+
 ## 0.15.0 (2026-12-01)
 
 - M21f, `fluorescence`: one-photon fluorescence of dyes in a sample, excited by any source
