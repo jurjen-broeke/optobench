@@ -3,6 +3,19 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.15.0 (2026-12-01)
+
+- M21f, `fluorescence`: one-photon fluorescence of dyes in a sample, excited by any source
+  (widefield or focused): excitations, emission, collection, what each detector gets and
+  counts, the crosstalk between dyes, and the signal against dyes, leak and dark counts with
+  shot noise.
+- M21g, independent light paths: `[[light_path]]` (sources that are on, and what for) and
+  `[[actuator]]` (a relative action spectrum, such as an opsin's). `separation` gives per path
+  the light in the sample by depth with its spot, what actuators take up, the dyes it excites
+  and its light on the detectors; `combinations` tries every combination of candidate filters
+  and ranks them by a goal with limits.
+- No file-format change: older versions refuse the new tables.
+
 ## 0.14.0 (2026-12-01)
 
 - M21d, the light at the sample: passive detectors (`passive = true`) record what crosses

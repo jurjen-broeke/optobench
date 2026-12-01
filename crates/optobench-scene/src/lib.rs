@@ -651,6 +651,44 @@ pub struct Scene {
     pub thermal: Vec<SampleThermal>,
     /// Tolerances (M14).
     pub tolerances: Vec<tolerance::Tolerance>,
+    /// Light paths (M21g): which sources are on together, and what for.
+    pub light_paths: Vec<LightPath>,
+    /// Actuators (M21g): what stimulating light acts on.
+    pub actuators: Vec<Actuator>,
+}
+
+/// What a light path is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Imaging: its detectors count what it excites.
+    Image,
+    /// Stimulation: its light acts on actuators.
+    Stimulate,
+}
+
+/// Sources that are on together, and what for (M21g).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightPath {
+    /// Unique id among the light paths.
+    pub id: String,
+    /// The sources' ids.
+    pub sources: Vec<String>,
+    /// What it is for.
+    pub purpose: Purpose,
+    /// For an imaging path, the detectors it images on (ids); empty: every one.
+    pub detectors: Vec<String>,
+}
+
+/// Something light acts on, such as a channelrhodopsin, with how strongly at each wavelength
+/// (M21g).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Actuator {
+    /// Unique id among the actuators.
+    pub id: String,
+    /// Relative action over wavelength (µm), against power; 0 outside the table.
+    pub action: Spectrum,
+    /// Where it comes from.
+    pub source: String,
 }
 
 /// Default splitting cutoff, as a fraction of the total source power.

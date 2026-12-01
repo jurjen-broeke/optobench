@@ -234,6 +234,18 @@
 //! emission = [[0.5, 0.3], [0.52, 1.0], [0.6, 0.1]]      # optional, relative
 //! concentrations = [ { sample = "S", layer = 2, micromolar = 10.0 } ]
 //!
+//! [[light_path]]                    # sources on together, and what for (`separation`)
+//! id = "imaging"
+//! sources = ["laser"]
+//! purpose = "image"                 # or "stimulate"
+//! detectors = ["screen"]            # optional, an imaging path's; default every one
+//!
+//! [[actuator]]                      # what stimulating light acts on, such as an opsin
+//! id = "opsin"
+//! action = [[0.40, 0.2], [0.47, 1.0], [0.55, 0.1]]   # relative, against power; 0 outside
+//! source = "…"                      # where it comes from; or curve = "<name>", imported
+//!                                   # (`import-curve`, kind actuator)
+//!
 //! [[merit]]                         # what `optimize` aligns for: see `merit`
 //! kind = "focus"                    # or "centring", "pointing", "collimation", "diameter"
 //!                                   # (with target, mm), "power"
@@ -1930,6 +1942,8 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             "resolved",
             "merit",
             "fluorophore",
+            "light_path",
+            "actuator",
             "tolerance",
             "tolerancing",
         ],
@@ -2013,6 +2027,8 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
         fluorophores: Vec::new(),
         thermal: Vec::new(),
         tolerances: Vec::new(),
+        light_paths: Vec::new(),
+        actuators: Vec::new(),
     };
 
     for item in items(&root, "source")? {
@@ -2489,6 +2505,8 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             .dofs
             .extend(dofs(&item, &target, &frame, false, frame.origin())?);
     }
+    scene.actuators = actuators(&root, lookups.spectra)?;
+    scene.light_paths = light_paths(&root, &scene)?;
     scene.fluorophores = fluorophores(&root, &scene)?;
     check_dofs(&scene)?;
     scene.tolerances = crate::tolerance::tolerances(&root, &scene, &[])?;
@@ -2529,6 +2547,136 @@ pub(crate) fn returning(item: &Item) -> Result<bool, FileError> {
 
 /// Avogadro's constant (1/mol), exact in the SI since 2019.
 const AVOGADRO: f64 = 6.022_140_76e23;
+
+/// The `[[light_path]]` entries.
+pub(crate) fn light_paths(
+    root: &Table,
+    scene: &Scene,
+) -> Result<Vec<optobench_scene::LightPath>, FileError> {
+    let mut out: Vec<optobench_scene::LightPath> = Vec::new();
+    for item in items(root, "light_path")? {
+        check_keys(
+            item.table,
+            &["id", "sources", "purpose", "detectors", "notes"],
+            &item.context,
+        )?;
+        let id = item.text("id")?.to_owned();
+        if out.iter().any(|p| p.id == id) {
+            return Err(error(format!(
+                "{}: a second light path `{id}`",
+                item.context
+            )));
+        }
+        let names = |key: &str| -> Result<Vec<String>, FileError> {
+            match item.table.get(key) {
+                None => Ok(Vec::new()),
+                Some(v) => v
+                    .as_array()
+                    .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_owned)).collect())
+                    .ok_or_else(|| error(format!("{}: `{key}` is a list of ids", item.context))),
+            }
+        };
+        let purpose = match item.text("purpose")? {
+            "image" => optobench_scene::Purpose::Image,
+            "stimulate" => optobench_scene::Purpose::Stimulate,
+            other => {
+                return Err(error(format!(
+                    "{}: purpose `{other}` is not known; use \"image\" or \"stimulate\"",
+                    item.context
+                )));
+            }
+        };
+        let sources = names("sources")?;
+        if sources.is_empty() {
+            return Err(error(format!(
+                "{}: `sources` names the sources that are on",
+                item.context
+            )));
+        }
+        if let Some(wrong) = sources
+            .iter()
+            .find(|s| !scene.sources.iter().any(|x| x.id == **s))
+        {
+            return Err(error(format!("{}: no source `{wrong}`", item.context)));
+        }
+        let detectors = names("detectors")?;
+        if let Some(wrong) = detectors.iter().find(|d| {
+            !scene
+                .detectors
+                .iter()
+                .any(|x| x.id == **d && !x.passive && !x.returning)
+        }) {
+            return Err(error(format!(
+                "{}: no detector `{wrong}` that stops light",
+                item.context
+            )));
+        }
+        if purpose == optobench_scene::Purpose::Stimulate && !detectors.is_empty() {
+            return Err(error(format!(
+                "{}: `detectors` belong to an imaging path",
+                item.context
+            )));
+        }
+        out.push(optobench_scene::LightPath {
+            id,
+            sources,
+            purpose,
+            detectors,
+        });
+    }
+    Ok(out)
+}
+
+/// The `[[actuator]]` entries.
+pub(crate) fn actuators(
+    root: &Table,
+    spectra: &SpectrumLookup,
+) -> Result<Vec<optobench_scene::Actuator>, FileError> {
+    let mut out: Vec<optobench_scene::Actuator> = Vec::new();
+    for item in items(root, "actuator")? {
+        check_keys(
+            item.table,
+            &["id", "action", "curve", "source", "notes"],
+            &item.context,
+        )?;
+        let id = item.text("id")?.to_owned();
+        if out.iter().any(|a| a.id == id) {
+            return Err(error(format!("{}: a second actuator `{id}`", item.context)));
+        }
+        let (action, source) = match (item.table.get("curve"), spectrum(&item, "action")?) {
+            (Some(_), None) => {
+                if item.table.contains_key("source") {
+                    return Err(error(format!(
+                        "{}: an imported action spectrum has its own `source`",
+                        item.context
+                    )));
+                }
+                let name = item.text("curve")?;
+                let points = spectra(name, crate::curves::Kind::Actuator)
+                    .map_err(|e| error(format!("{}: {e}", item.context)))?;
+                (Spectrum::Table(points), name.to_owned())
+            }
+            (None, Some(action @ Spectrum::Table(_))) => {
+                let source = item.text("source")?;
+                if source.trim().is_empty() {
+                    return Err(error(format!(
+                        "{}: say where the values come from (`source`)",
+                        item.context
+                    )));
+                }
+                (action, source.to_owned())
+            }
+            _ => {
+                return Err(error(format!(
+                    "{}: give `action` = [[wavelength_um, value], …] with its `source`, or `curve`, an imported one",
+                    item.context
+                )));
+            }
+        };
+        out.push(optobench_scene::Actuator { id, action, source });
+    }
+    Ok(out)
+}
 
 /// The `[[fluorophore]]` entries (layouts and sidecars alike), checked against the
 /// scene's samples.

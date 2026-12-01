@@ -340,33 +340,40 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21f Fluorescence on the detector
 
-- [ ] One-photon emitters placed through the illuminated layer (widefield) or the focused
-      beam (laser scanning), weighted by the local excitation rate; their emission
-      spectrum folded along the path back to each detector
-- [ ] Per fluorophore and detector: photons/s arriving and counted (QE), the spectrum, and
+- [x] One-photon emitters placed where the traced rays cross a layer with the dye, so through
+      the illuminated layer (widefield) and along a focused beam (laser scanning) alike,
+      weighted by the local excitation rate and gathered into slices and cells; their
+      emission spectrum (relative photons per nm) carried back to each detector
+- [x] Per fluorophore and detector: photons/s arriving and counted (QE), the spectrum, and
       the share of the emission that gets through, split into collection, filters and QE
-- [ ] Crosstalk matrix, fluorophores by detectors. Signal to background from fluorescence,
-      leak (M21e) and a user-given dark rate, with shot noise: S / √(S + B)
+      (`fluorescence`)
+- [x] Crosstalk matrix, fluorophores by detectors. Signal to background from the other dyes,
+      leak (M21e, main paths included) and a user-given dark rate, with shot noise:
+      S / √(S + B) over an exposure (Q7: photons per second on the detector; read noise and
+      pixels are not in it)
 
 ## M21g Independent light paths
 
-- [ ] `[[light_path]]`: the sources that are on and what they are for (image, stimulate),
-      so each is calculated alone and together
-- [ ] The light received in the sample per path: power (W), irradiance (W/mm²) with the
-      spot's size, spectrum and photons, at the focal plane and against depth (M11a's
-      layers), for a properly focused beam. No threshold
-- [ ] `[[actuator]]` (a channelrhodopsin): an optional relative action spectrum, user data
-      with its `source`. Beside the plain power it gives the share of each path's light
-      the actuator takes up, ∫ E(λ) a(λ) dλ / ∫ E(λ) dλ, to compare paths only
-- [ ] Report `separation`: stimulation light on each imaging detector, imaging light
+- [x] `[[light_path]]`: the sources that are on and what they are for (image, stimulate),
+      each calculated alone; light adds up, so together they are their sums
+- [x] The light received in the sample per path: power (W), irradiance (W/mm²) with the
+      spot's size, spectrum and photons, against depth, for a properly focused beam (the spot
+      no smaller than 0.61 λ / NA). No threshold. Ballistic light only: M11a's diffuse light
+      is for one wavelength and not in it
+- [x] `[[actuator]]` (a channelrhodopsin): a relative action spectrum, user data with its
+      `source` or imported (kind actuator). Beside the plain power it gives the share of each
+      path's light the actuator takes up, ∫ E(λ) a(λ) dλ / ∫ E(λ) dλ, to compare paths only
+- [x] Report `separation`: stimulation light on each imaging detector, imaging light
       taken up by each actuator, fluorescence each path excites and collects, and the
-      stimulation light each fluorophore receives (it may change the fluorophore)
-- [ ] Stacked filters and beamsplitters in any order, the same part more than once
-      (reflections between stacked filters follow the split cutoff)
-- [ ] Command `combinations`: candidates from the library per slot, every combination
-      ranked by the user's goal (signal, leak, crosstalk or the light an actuator takes
-      up, with limits). The
-      count is reported before it runs; geometry is traced once where parts allow it
+      excitation of each fluorophore by each path
+- [x] Stacked filters and beamsplitters in any order, the same part more than once
+      (reflections between stacked filters follow the split cutoff, which is a share of all
+      the light while each of many rays carries little of it: lower it where they matter)
+- [x] Command `combinations`: candidates from the library per slot, every combination
+      ranked by the user's goal (signal, leak, crosstalk, signal to noise or the light an
+      actuator takes up, with limits); all are listed with their values (Q9). The count is
+      given before it runs (`count_only`, at most `most`); every combination is traced for
+      itself
 
 ## M21h In the window
 
@@ -456,11 +463,11 @@ web tools are not used for reference values (AGENTS.md, clean-room).
 - [x] e: exciter and emitter of OD 6 in series with a known reflector: the leak to 1e-9
       relative, with none lost to the cutoff; Lambertian collection NA² / n² (n sin θ =
       NA, source under index n)
-- [ ] f: M11c's collection cone times ∫ emission × T × QE; crosstalk of two made-up dyes
+- [x] f: M11c's collection cone times ∫ emission × T × QE; crosstalk of two made-up dyes
       by hand; S / √(S + B)
-- [ ] g: two disjoint paths separate exactly, two overlapping ones leak by the overlap
+- [x] g: two disjoint paths separate exactly, two overlapping ones leak by the overlap
       integral; `combinations` finds the best of a set small enough to enumerate by hand
-- [ ] g: power received in the sample against the beam's own area and Beer–Lambert; the
+- [x] g: power received in the sample against the beam's own area and Beer–Lambert; the
       share taken up by a made-up action spectrum by hand
 - [ ] Corpus (skipped when absent): the 20 curves and the camera read; their classes and numbers of bands
       (four for the quad exciter and emitter in 350–750 nm); the numbers under What the
@@ -491,10 +498,10 @@ corpus/detectors/      quantum efficiencies (from a file or a spec sheet, with i
   a laser), one-photon or two-photon, and does all light share the objective? Which jRGECO,
   BFP and ChR2 variants, and which bandpass is in the 470 nm channel?
 - **Q5** Must planar layouts branch, or are table layouts enough for cubes?
-- **Q7** Which signal: photons per second on the detector, or also per pixel and exposure,
-  with read noise?
-- **Q9** `combinations`: rank by one goal with limits, or show the trade-off (signal
-  against leak)? How many candidates per slot?
+- **Q7** Photons per second on the detector are in, with an exposure and shot noise; are read
+  noise and pixels wanted too?
+- **Q9** `combinations` ranks by one goal with limits and lists every combination's values; is a
+  trade-off view (signal against leak) wanted besides?
 - **Q10** Should sidecars (CAD scenes) get filters and cubes in this milestone?
 - Names to pass `cargo xtask naming` and the read-aloud check when they are added: `cube`,
   `light_path`, `actuator`, `passive`, `curve-properties`, `illumination`, `leak`,
