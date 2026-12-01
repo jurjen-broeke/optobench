@@ -193,11 +193,12 @@ fn a_filter_curve_is_folded_with_the_emission_spectrum() {
                 "source": "hand-written test table", "data_directory": data.path() }),
     )
     .expect("imported");
-    // Lines (µm, weight) and the curve's T at each, 0.53 µm halfway between rows.
+    // Lines (µm, weight) and the curve's T at each, 0.53 µm halfway between rows in optical
+    // density: √(0.8 · 0.9).
     let lines = [
         (0.50, 1.0, 0.10),
         (0.52, 2.0, 0.80),
-        (0.53, 1.0, 0.85),
+        (0.53, 1.0, f64::sqrt(0.8 * 0.9)),
         (0.54, 3.0, 0.90),
         (0.56, 1.0, 0.20),
     ];
@@ -223,7 +224,7 @@ fn a_filter_curve_is_folded_with_the_emission_spectrum() {
     let collected = watts(&budget["collected"]);
     let total: f64 = lines.iter().map(|l| l.1).sum();
     let folded: f64 = lines.iter().map(|(_, p, t)| p * t).sum::<f64>() / total;
-    assert!((folded - 5.45 / 8.0).abs() < 1e-15);
+    assert!((folded - (4.6 + f64::sqrt(0.72)) / 8.0).abs() < 1e-15);
     let camera = &budget["detectors"][0];
     assert!(
         (watts(&camera["arriving"]) / (collected * folded) - 1.0).abs() < 1e-10,

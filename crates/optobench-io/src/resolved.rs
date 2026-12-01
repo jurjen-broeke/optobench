@@ -32,7 +32,7 @@
 
 use optobench_library::{Library, Part};
 use optobench_materials::Medium;
-use optobench_trace::coating::CoatingCurve;
+use optobench_trace::coating::{AngleShift, CoatingCurve};
 use toml::{Table, Value};
 
 use crate::scene_file::{FileError, check_keys, error};
@@ -124,6 +124,7 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
                 "source",
                 "redistribute",
                 "angle_of_incidence_deg",
+                "effective_index",
                 "points",
             ],
             &context,
@@ -150,7 +151,29 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
                     "{context}: `points` is a list of [wavelength_um, reflectance, transmittance]"
                 ))
             })?;
-        let curve = CoatingCurve::new(points).map_err(|e| error(format!("{context}: {e:?}")))?;
+        let mut curve =
+            CoatingCurve::new(points).map_err(|e| error(format!("{context}: {e:?}")))?;
+        let number = |key: &str| {
+            table
+                .get(key)
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        };
+        if table.contains_key("effective_index") {
+            let shift = number("effective_index")
+                .zip(number("angle_of_incidence_deg"))
+                .map(|(effective_index, angle)| AngleShift {
+                    angle: angle.to_radians(),
+                    effective_index,
+                })
+                .ok_or_else(|| {
+                    error(format!(
+                        "{context}: `effective_index` is a number and needs `angle_of_incidence_deg`"
+                    ))
+                })?;
+            curve = curve
+                .with_angle_shift(shift)
+                .map_err(|e| error(format!("{context}: {e:?}")))?;
+        }
         embedded.curves.push(Entry {
             name: name.clone(),
             value: curve,

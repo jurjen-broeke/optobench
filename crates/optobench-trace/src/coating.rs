@@ -7,8 +7,10 @@
 //!   Optics, 7th ed., ch. 1). Layers have complex indices N = n − ik, so absorbing layers
 //!   work; s and p are computed separately and averaged for unpolarised light.
 //! - [`Coating::Curve`]: measured reflectance and transmittance against wavelength, as
-//!   vendors publish for filters, dichroics and beamsplitters. Taken as independent of the
-//!   angle of incidence, which holds near the angle the curve was measured at.
+//!   vendors publish for filters, dichroics and beamsplitters. Between its points T is
+//!   interpolated in optical density (see [`CoatingCurve::at`]). Taken as independent of
+//!   the angle of incidence, which holds near the angle the curve is for, unless it has an
+//!   effective index ([`CoatingCurve::with_angle_shift`]).
 //!
 //! In every case reflectance + transmittance + absorptance = 1.
 
@@ -42,6 +44,39 @@ pub struct CoatingCurve {
     /// (wavelength µm, reflectance, transmittance), strictly increasing in wavelength,
     /// R and T in 0..=1 with R + T ≤ 1.
     points: Vec<(f64, f64, f64)>,
+    /// How it moves with the angle of incidence, if it does.
+    shift: Option<AngleShift>,
+}
+
+/// How a curve moves with the angle of incidence: the curve known at one angle, and the
+/// coating's effective index.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AngleShift {
+    /// The angle of incidence in air the curve is for (radians).
+    pub angle: f64,
+    /// The coating's effective index n (above 1).
+    pub effective_index: f64,
+}
+
+impl AngleShift {
+    /// The wavelength at which to read the curve for light of vacuum wavelength
+    /// `wavelength` whose `n sin θ` (the same in every layer, sin θ in air) is
+    /// `invariant`: a feature at λ₀ at the curve's angle θ₀ is at
+    /// λ₀ √((n² − sin² θ) / (n² − sin² θ₀)) at θ (H. A. Macleod, Thin-Film Optical Filters,
+    /// 4th ed.: the phase thickness of a layer of the effective index goes with its cosine).
+    /// The formula moves the curve and does not split s from p.
+    pub fn wavelength(&self, wavelength: f64, invariant: f64) -> f64 {
+        let squared = self.effective_index * self.effective_index;
+        let known = self.angle.sin();
+        wavelength * ((squared - known * known) / (squared - invariant * invariant)).sqrt()
+    }
+}
+
+/// The least and greatest value of T (or R) for linearly polarised light where only the
+/// average of s and p, `average`, is known: T_s and T_p lie in 0..=1 and average to it, so
+/// each lies between max(0, 2T − 1) and min(1, 2T), and so does any mixture of them.
+pub fn polarization_bounds(average: f64) -> (f64, f64) {
+    ((2.0 * average - 1.0).max(0.0), (2.0 * average).min(1.0))
 }
 
 /// Why a curve was rejected.
@@ -54,6 +89,8 @@ pub enum CurveError {
         /// 0-based row.
         row: usize,
     },
+    /// The angle is not within 0..90° or the effective index not above 1.
+    InvalidShift,
 }
 
 impl CoatingCurve {
@@ -78,11 +115,110 @@ impl CoatingCurve {
                 return Err(CurveError::InvalidRow { row });
             }
         }
-        Ok(Self { points })
+        Ok(Self {
+            points,
+            shift: None,
+        })
     }
 
-    /// (R, T) at a wavelength, linearly interpolated; outside the curve, an error.
-    fn at(&self, wavelength: f64) -> Result<(f64, f64), MaterialError> {
+    /// The same curve, moving with the angle of incidence.
+    pub fn with_angle_shift(mut self, shift: AngleShift) -> Result<Self, CurveError> {
+        let valid = (0.0..core::f64::consts::FRAC_PI_2).contains(&shift.angle)
+            && shift.effective_index > 1.0
+            && shift.effective_index.is_finite();
+        if !valid {
+            return Err(CurveError::InvalidShift);
+        }
+        self.shift = Some(shift);
+        Ok(self)
+    }
+
+    /// How it moves with the angle of incidence, if it does.
+    pub fn angle_shift(&self) -> Option<AngleShift> {
+        self.shift
+    }
+
+    /// The curve as it is for light whose `n sin θ` is `invariant`, every point moved there
+    /// (no shift left in it); `None` without an angle shift.
+    pub fn seen_at(&self, invariant: f64) -> Option<Self> {
+        let shift = self.shift?;
+        // Where the curve is read for 1 µm is how far a feature moves back.
+        let scale = 1.0 / shift.wavelength(1.0, invariant);
+        let points = self
+            .points
+            .iter()
+            .map(|&(w, r, t)| (w * scale, r, t))
+            .collect();
+        Self::new(points).ok()
+    }
+
+    /// The average of an s and a p curve, at every point of either where both are known;
+    /// `None` where they share no range or do not move alike with the angle.
+    pub fn average(s: &Self, p: &Self) -> Option<Self> {
+        if s.shift != p.shift {
+            return None;
+        }
+        let (low, high) = (s.range().0.max(p.range().0), s.range().1.min(p.range().1));
+        let mut wavelengths: Vec<f64> = s
+            .points
+            .iter()
+            .chain(&p.points)
+            .map(|q| q.0)
+            .chain([low, high])
+            .filter(|w| (low..=high).contains(w))
+            .collect();
+        wavelengths.sort_by(f64::total_cmp);
+        wavelengths.dedup();
+        let points = wavelengths
+            .into_iter()
+            .map(|w| {
+                let ((rs, ts), (rp, tp)) = (s.at(w).ok()?, p.at(w).ok()?);
+                Some((w, 0.5 * (rs + rp), 0.5 * (ts + tp)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut average = Self::new(points).ok()?;
+        average.shift = s.shift;
+        Some(average)
+    }
+
+    /// The wavelengths it covers (µm).
+    pub fn range(&self) -> (f64, f64) {
+        (self.points[0].0, self.points[self.points.len() - 1].0)
+    }
+
+    /// The least transmittance the curve resolves: its least T where that is a plateau (on
+    /// three rows or more, with values more than twice as large elsewhere), as vendors'
+    /// tables end at a fixed value where the filter blocks; the least T above zero where
+    /// the table holds zeros. A T at or below it says "at most". `None`: no floor.
+    pub fn floor(&self) -> Option<f64> {
+        let least = self.points.iter().map(|p| p.2).fold(f64::MAX, f64::min);
+        let greatest = self.points.iter().map(|p| p.2).fold(0.0, f64::max);
+        if least <= 0.0 {
+            let positive = self.points.iter().map(|p| p.2).filter(|t| *t > 0.0);
+            return positive.reduce(f64::min);
+        }
+        let plateau = self.points.iter().filter(|p| at_floor(p.2, least)).count();
+        (plateau >= 3 && greatest > 2.0 * least).then_some(least)
+    }
+
+    /// The curve read at `wavelength` for light whose `n sin θ` is `invariant`: moved by
+    /// its angle shift, or as it is without one.
+    pub fn at_incidence(
+        &self,
+        wavelength: f64,
+        invariant: f64,
+    ) -> Result<(f64, f64), MaterialError> {
+        match &self.shift {
+            Some(shift) => self.at(shift.wavelength(wavelength, invariant)),
+            None => self.at(wavelength),
+        }
+    }
+
+    /// (R, T) at a wavelength; outside the curve, an error. Between two points T is
+    /// interpolated in optical density (log T linear), as it spans decades at an edge and
+    /// in blocking, linearly where either is zero. Where the curve loses nothing at both
+    /// (R + T = 1), R is 1 − T; elsewhere R is linear.
+    pub fn at(&self, wavelength: f64) -> Result<(f64, f64), MaterialError> {
         let range = (self.points[0].0, self.points[self.points.len() - 1].0);
         if !(range.0..=range.1).contains(&wavelength) {
             return Err(MaterialError::OutsideRange { wavelength, range });
@@ -91,8 +227,27 @@ impl CoatingCurve {
         let (w0, r0, t0) = self.points[upper - 1];
         let (w1, r1, t1) = self.points[upper];
         let s = (wavelength - w0) / (w1 - w0);
-        Ok((r0 + s * (r1 - r0), t0 + s * (t1 - t0)))
+        // Exactly the points at the points, and a constant T kept exactly.
+        let t = if s >= 1.0 {
+            t1
+        } else if t0 > 0.0 && t1 > 0.0 {
+            t0 * (t1 / t0).powf(s)
+        } else {
+            t0 + s * (t1 - t0)
+        };
+        let lossless = |r: f64, t: f64| (r + t - 1.0).abs() <= 1e-12;
+        let r = if lossless(r0, t0) && lossless(r1, t1) {
+            1.0 - t
+        } else {
+            r0 + s * (r1 - r0)
+        };
+        Ok((r, t))
     }
+}
+
+/// Whether a transmittance is at a floor (to the rounding of the table).
+pub fn at_floor(transmittance: f64, floor: f64) -> bool {
+    transmittance <= floor * (1.0 + 1e-6)
 }
 
 /// The coating on an interface.
@@ -223,7 +378,11 @@ impl Coating {
                 transmittance: 1.0,
             },
             Coating::Curve(curve) => {
-                let (r, t) = curve.at(incidence.wavelength)?;
+                let sin = (1.0 - incidence.cos_incidence * incidence.cos_incidence)
+                    .max(0.0)
+                    .sqrt();
+                let (r, t) =
+                    curve.at_incidence(incidence.wavelength, incidence.index_from * sin)?;
                 Response {
                     reflectance: r,
                     transmittance: t,
@@ -396,12 +555,219 @@ mod tests {
                 ..normal(1.0, 1.5)
             })
         };
+        // Halfway between T 0.1 and 0.9 in optical density: √(0.1 · 0.9) = 0.3.
         let mid = at(0.55).expect("in range");
-        assert!((mid.reflectance - 0.5).abs() < 1e-12 && (mid.transmittance - 0.5).abs() < 1e-12);
+        assert!((mid.reflectance - 0.7).abs() < 1e-12 && (mid.transmittance - 0.3).abs() < 1e-12);
         assert!(at(0.7).is_err());
         assert_eq!(
             CoatingCurve::new(vec![(0.5, 0.9, 0.2), (0.6, 0.1, 0.9)]),
             Err(CurveError::InvalidRow { row: 0 })
         );
+    }
+
+    #[test]
+    fn between_points_blocking_is_interpolated_in_optical_density() {
+        // OD 6 to OD 2: halfway OD 4. A constant OD stays exactly what it is, and the
+        // points are met exactly.
+        let curve = CoatingCurve::new(vec![
+            (0.50, 1.0 - 1e-6, 1e-6),
+            (0.51, 1.0 - 1e-2, 1e-2),
+            (0.52, 1.0 - 1e-2, 1e-2),
+            (0.53, 0.0, 0.0),
+            (0.54, 0.2, 0.5),
+        ])
+        .expect("valid");
+        let at = |w: f64| curve.at(w).expect("in range");
+        assert!((at(0.505).1 / 1e-4 - 1.0).abs() < 1e-9);
+        assert!((at(0.505).0 + at(0.505).1 - 1.0).abs() < 1e-15);
+        assert_eq!(at(0.515).1, 1e-2);
+        assert_eq!(at(0.51), (1.0 - 1e-2, 1e-2));
+        assert_eq!(at(0.50).1, 1e-6);
+        // Next to a zero: linear; with losses R is linear too, and R + T stays below 1.
+        let (r, t) = at(0.535);
+        assert!((t - 0.25).abs() < 1e-9 && (r - 0.1).abs() < 1e-9);
+        for k in 0..=400 {
+            let (r, t) = at(0.50 + 0.04 * f64::from(k) / 400.0);
+            assert!(r >= 0.0 && t >= 0.0 && r + t <= 1.0 + 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_floor_is_a_plateau_of_the_least_value() {
+        let curve = |t: &[f64]| {
+            let points = t
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (0.5 + 0.01 * i as f64, 1.0 - t, t))
+                .collect();
+            CoatingCurve::new(points).expect("valid").floor()
+        };
+        assert_eq!(curve(&[1e-7, 1e-7, 1e-7, 0.9]), Some(1e-7));
+        // The least value once or twice is a value, not a floor; so is a neutral filter.
+        assert_eq!(curve(&[1e-5, 1e-4, 1e-4, 0.9]), None);
+        assert_eq!(curve(&[0.01, 0.01, 0.01, 0.01]), None);
+        // Zeros: nothing below the least value the table writes is known.
+        assert_eq!(curve(&[0.0, 0.001, 0.9, 0.5]), Some(0.001));
+    }
+
+    /// A single-cavity bandpass: (HL)³ H 2L H (LH)³, quarter waves at 0.55 µm.
+    fn cavity() -> ThinFilm {
+        let (nh, nl) = (2.35, 1.46);
+        let layer = |n: f64, quarters: f64| Layer {
+            thickness: quarters * 0.55 / (4.0 * n),
+            material: n.into(),
+        };
+        let mut layers = Vec::new();
+        for _ in 0..3 {
+            layers.push(layer(nh, 1.0));
+            layers.push(layer(nl, 1.0));
+        }
+        layers.push(layer(nh, 1.0));
+        layers.push(layer(nl, 2.0));
+        layers.push(layer(nh, 1.0));
+        for _ in 0..3 {
+            layers.push(layer(nl, 1.0));
+            layers.push(layer(nh, 1.0));
+        }
+        ThinFilm { layers }
+    }
+
+    /// The wavelength of the cavity's peak near 0.55 µm at `degrees` (air on both sides),
+    /// unpolarised, by golden-section search.
+    fn peak(degrees: f64) -> f64 {
+        let coating = Coating::Stack(Arc::new(cavity()));
+        let t = |w: f64| {
+            coating
+                .response(&Incidence {
+                    wavelength: w,
+                    cos_incidence: degrees.to_radians().cos(),
+                    ..normal(1.0, 1.0)
+                })
+                .expect("defined")
+                .transmittance
+        };
+        // The peak is narrow: a scan first, then the search around its best.
+        let best = (0..=2000)
+            .map(|k| 0.51 + 0.05 * f64::from(k) / 2000.0)
+            .max_by(|a, b| t(*a).total_cmp(&t(*b)))
+            .expect("not empty");
+        let (mut a, mut b) = (best - 5e-5, best + 5e-5);
+        let ratio = (5f64.sqrt() - 1.0) / 2.0;
+        for _ in 0..60 {
+            let (c, d) = (b - ratio * (b - a), a + ratio * (b - a));
+            if t(c) > t(d) {
+                b = d;
+            } else {
+                a = c;
+            }
+        }
+        (a + b) / 2.0
+    }
+
+    #[test]
+    fn the_angle_shift_follows_a_stack_of_quarter_waves() {
+        // The formula against the characteristic-matrix method: the effective index from
+        // the peak's move at 10°, then the peak predicted at 5°, 15° and 20°. n from
+        // (λ/λ₀)² = 1 − sin²θ/n².
+        let straight = peak(0.0);
+        assert!((straight - 0.55).abs() < 1e-6, "{straight}");
+        let ratio = peak(10.0) / straight;
+        let n = (10f64.to_radians().sin().powi(2) / (1.0 - ratio * ratio)).sqrt();
+        assert!(
+            (1.46..2.35).contains(&n),
+            "between the layers' indices: {n}"
+        );
+        let shift = AngleShift {
+            angle: 0.0,
+            effective_index: n,
+        };
+        for degrees in [5.0, 15.0, 20.0] {
+            let moved = peak(degrees);
+            // Light at the moved peak reads the curve at the straight peak.
+            let read = shift.wavelength(moved, f64::to_radians(degrees).sin());
+            assert!(
+                (read / straight - 1.0).abs() < 2e-4,
+                "{degrees}°: read at {read}, peak at {straight}"
+            );
+            // The move itself is far larger than that error.
+            assert!(degrees < 15.0 || (straight - moved) / straight > 5e-3);
+        }
+    }
+
+    #[test]
+    fn a_curve_moves_with_the_angle_of_incidence() {
+        // A step of T at 0.5 µm known at 0°, n = 1.8: at 20° it is at 0.5 √(1 − sin²20°/1.8²).
+        let curve = CoatingCurve::new(vec![
+            (0.40, 0.0, 1.0),
+            (0.50, 0.0, 1.0),
+            (0.5001, 0.99, 0.01),
+            (0.60, 0.99, 0.01),
+        ])
+        .expect("valid");
+        let sin = 20f64.to_radians().sin();
+        let edge = 0.5 * (1.0 - (sin / 1.8).powi(2)).sqrt();
+        let shifted = curve
+            .clone()
+            .with_angle_shift(AngleShift {
+                angle: 0.0,
+                effective_index: 1.8,
+            })
+            .expect("valid");
+        let coating = Coating::Curve(Arc::new(shifted));
+        let t = |w: f64, from: f64, sin_from: f64| {
+            coating
+                .response(&Incidence {
+                    wavelength: w,
+                    cos_incidence: (1.0 - sin_from * sin_from).sqrt(),
+                    index_from: from,
+                    ..normal(1.0, 1.5)
+                })
+                .expect("in range")
+                .transmittance
+        };
+        assert_eq!(t(edge - 1e-4, 1.0, sin), 1.0);
+        assert!((t(edge + 2e-4, 1.0, sin) - 0.01).abs() < 1e-12);
+        // The same ray met from inside the glass (n sin θ is kept) reads the same.
+        assert_eq!(t(edge - 1e-4, 1.5, sin / 1.5), 1.0);
+        // At its own angle nothing moves; without an index it never does.
+        assert_eq!(t(0.5, 1.0, 0.0), 1.0);
+        assert_eq!(curve.at_incidence(0.4999, sin).expect("in range").1, 1.0);
+        assert!(
+            curve
+                .with_angle_shift(AngleShift {
+                    angle: 0.0,
+                    effective_index: 1.0,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn polarization_bounds_hold_a_stack_s_own_s_and_p() {
+        // The quarter-wave mirror at 45°, where s and p differ strongly: both lie within
+        // what their average allows, and the bounds are the two values' own limits.
+        let (nh, nl) = (2.35, 1.46);
+        let mut layers = Vec::new();
+        for _ in 0..4 {
+            layers.push((Complex::real(nh), 0.55 / (4.0 * nh)));
+            layers.push((Complex::real(nl), 0.55 / (4.0 * nl)));
+        }
+        let mut widest: f64 = 0.0;
+        for k in 0..200 {
+            let incidence = Incidence {
+                wavelength: 0.4 + 0.0015 * f64::from(k),
+                cos_incidence: core::f64::consts::FRAC_1_SQRT_2,
+                ..normal(1.0, 1.46)
+            };
+            let (_, s) = stack_one(&layers, &incidence, false);
+            let (_, p) = stack_one(&layers, &incidence, true);
+            let (low, high) = polarization_bounds(0.5 * (s + p));
+            assert!(low - 1e-12 <= s.min(p) && s.max(p) <= high + 1e-12);
+            widest = widest.max((s - p).abs());
+        }
+        assert!(widest > 0.2, "s and p differ: {widest}");
+        assert_eq!(polarization_bounds(1.0), (1.0, 1.0));
+        assert_eq!(polarization_bounds(0.0), (0.0, 0.0));
+        assert_eq!(polarization_bounds(0.5), (0.0, 1.0));
     }
 }

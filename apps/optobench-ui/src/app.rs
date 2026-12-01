@@ -1042,7 +1042,17 @@ impl App {
             "xlsx" | "csv" | "txt" | "tsv" | "zip" => {
                 if let Some(out) = self.quick("import-curve", json!({ "path": shown })) {
                     let count = out["curves"].as_array().map_or(1, Vec::len);
-                    self.notice = Some((false, format!("{count} curve(s) imported from {name}")));
+                    // What an import warns of, such as a camera taken for a filter.
+                    let warning = out["curves"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain([&out["curve"]])
+                        .find_map(|c| c["warnings"][0].as_str());
+                    self.notice = Some(match warning {
+                        Some(warning) => (true, format!("{name}: {warning}")),
+                        None => (false, format!("{count} curve(s) imported from {name}")),
+                    });
                 }
             }
             other => {

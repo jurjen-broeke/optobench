@@ -44,6 +44,7 @@ const KINDS: &[&str] = &[
     "tolerance-histogram",
     "tolerance-sensitivity",
     "tolerance-yield",
+    "curve",
 ];
 
 /// The parameters of `of = "sweep"` and `of = "optimize"`, passed on to those commands.
@@ -297,6 +298,9 @@ fn read_saved(path: &str) -> Result<Graph, CommandError> {
 /// The graph of a design's result.
 fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError> {
     let base = ["path", "dofs", "data_directory"];
+    if kind == "curve" {
+        return crate::curve_properties::graph(parameters);
+    }
     if kind == "sweep" {
         let mut keys = base.to_vec();
         keys.extend_from_slice(&SWEEP_KEYS[..5]);
@@ -553,7 +557,10 @@ fn file_name(path: &str) -> String {
 ///   `element`);
 /// - `optimize`: the optimiser's merit by step (`merit`, `max_iterations`).
 ///
-/// Every kind takes `dofs` and `data_directory`. Optionally compared: `compare` (saved graphs drawn on the
+/// - `curve`: filters' curves from the library (`curves`, a list of names; `quantity`:
+///   `transmittance`, default, `reflectance` or `density`; `range_nm`), without a `path`.
+///
+/// Every kind of a design takes `dofs` and `data_directory`. Optionally compared: `compare` (saved graphs drawn on the
 /// same axes; strings, or `{ "path", "name" }`), `difference` (a saved graph subtracted
 /// from this one), `reference` (`{ "label", "points": [[x, y], …] }` in mm, W, W/mm²,
 /// radians), `name` (this graph's name in a comparison; default `this`). Written to
@@ -585,7 +592,7 @@ pub(crate) fn graph(parameters: &Parameters) -> Result<Value, CommandError> {
     keys.extend_from_slice(crate::heating::HEATING_KEYS);
     keys.push("extent_mm");
     keys.extend_from_slice(crate::tolerance::TOLERANCE_KEYS);
-    keys.push("criterion");
+    keys.extend_from_slice(&["criterion", "curves", "range_nm"]);
     keys.sort_unstable();
     keys.dedup();
     check_keys(parameters, &keys)?;

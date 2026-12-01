@@ -239,6 +239,9 @@ pub(crate) fn embed(parameters: &Parameters) -> Result<Value, CommandError> {
                 if let Some(aoi) = record["angle_of_incidence_deg"].as_f64() {
                     table.insert("angle_of_incidence_deg".into(), Toml::Float(aoi));
                 }
+                if let Some(index) = record["effective_index"].as_f64() {
+                    table.insert("effective_index".into(), Toml::Float(index));
+                }
                 table.insert(
                     "points".into(),
                     Toml::Array(

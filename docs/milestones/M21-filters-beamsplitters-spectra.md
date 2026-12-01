@@ -1,6 +1,6 @@
 # M21 Filters, beamsplitters and spectra
 
-**Draft, 2026-11-30, not started.** Asked for by the user: filters and beamsplitters in
+Drafted 2026-11-30, started 2026-12-01 (M21a). Asked for by the user: filters and beamsplitters in
 standalone scenes, with their reflectance, transmittance and spectral response; the light
 that reaches the sample, what comes back, and the fluorescence on the detector; and
 combinations of filters that keep independent light paths apart (optogenetics while
@@ -86,7 +86,8 @@ Checked in the code and, where marked †, by tracing a made-up layout (0.9.0, 2
 3. **Blocking.** OD = −log₁₀ T, never infinite: a value at or below the file's floor is
    reported as "OD at least", with the floor. Floors carry through products: a result
    that rests on floor values is a bound, and the share of it that does is reported. T is
-   interpolated in OD where both neighbours are positive, linearly otherwise (Q3).
+   interpolated in OD where both neighbours are positive, linearly otherwise (Q3,
+   decided 2026-12-01).
 4. **Angle.** For a curve known at θ₀ and an effective index n, the curve at θ is the one
    at λ₀ with λ = λ₀ √((n² − sin² θ) / (n² − sin² θ₀)) (θ₀ = 0: the usual blue shift;
    H. A. Macleod, *Thin-Film Optical Filters*, 4th ed.). It needs the user's n with its
@@ -205,21 +206,33 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21a Measuring curves
 
-- [ ] A curve keeps its floor, its angle, its cone half-angle, its polarisation (average, s
+- [x] A curve keeps its floor, its angle, its cone half-angle, its polarisation (average, s
       or p), whether it is measured or a design, the sets it belongs to, and whether R was
       measured or taken as 1 − T; every result that rests on 1 − T or on the floor says so
-- [ ] Classified as bandpass (with its number of bands), longpass, shortpass, notch or
+      (`import-curve`'s record; `curve-properties`: `reflectance_from`,
+      `least_is_lower_bound`, `floor_share`). The floor is the least T where it is a
+      plateau of three rows or more
+- [x] Classified as bandpass (with its number of bands), longpass, shortpass, notch or
       neutral, from the curve alone; an ambiguous one is reported as such. A dichroic is a
-      use, not a class
-- [ ] Measured: per band the peak, mean T, 50 % edges, centre and FWHM; per edge the 50 %
+      use, not a class. The range is 350 to 900 nm unless given: `SP01-633RU` is a shortpass
+      up to 750 nm and ambiguous up to 900 nm, where it opens again
+- [x] Measured: per band the peak, mean T, 50 % edges, centre and FWHM; per edge the 50 %
       wavelength and the 10–90 % width; the band above a given T; least and mean OD over a
       given range; reflectance over a given range for a beamsplitter
-- [ ] `import-curve` asks what the file is (`kind`: filter, as now and by default, or
+- [x] `import-curve` asks what the file is (`kind`: filter, as now and by default, or
       detector, source, actuator), keeps each kind apart, and warns when a file's own notes
       (camera, detector, quantum efficiency) say otherwise; `%` note lines kept as sources
-- [ ] Command `curve-properties`; graph kind `curve` (T, R or OD, several curves together)
-- [ ] The angle model of the method; s and p curves imported as a pair
-- [ ] Licence review entry for vendors' filter spectra: never bundled,
+- [x] Command `curve-properties`; graph kind `curve` (T, R or OD, several curves together)
+- [x] T interpolated in OD (Q3): tests that expected the linear value on coarse tables now
+      expect √(T₁ T₂) halfway
+- [x] The angle model of the method, in traces too, for curves imported with an effective
+      index and its source
+- [x] s and p curves imported with their polarisation and measured as a pair (`s`, `p` of
+      `curve-properties`); a polarised source in a trace comes with M21c
+- [ ] The warning beyond 5° from the curve's angle for curves without an effective index, in
+      `trace` (with M21b's warnings)
+- [ ] Curves shown in the window (M21h's curve view; the import's warnings are)
+- [x] Licence review entry for vendors' filter spectra: never bundled,
       `redistribute = false`, tests never need them
 
 ## M21b Elements and cubes
@@ -332,10 +345,12 @@ for both microscopes in f, and the size of `combinations` in g.
 Made-up curves, closed forms and literature only. Filter vendors' simulation software and
 web tools are not used for reference values (AGENTS.md, clean-room).
 
-- [ ] a: trapezoid curves with exact centre, FWHM, edges and OD; two and three bands
+- [x] a: trapezoid curves with exact centre, FWHM, edges and OD; two and three bands
       found; a constant OD kept exactly between points. The angle model against our own
-      transfer-matrix stack of quarter-wave layers, 0–20°, its error reported; the polarisation
-      bounds hold for that stack's own s and p
+      transfer-matrix stack of quarter-wave layers, 0–20°, its error reported (a
+      single cavity: the index from its move at 10°, the peak at 5°, 15° and 20° predicted to
+      2 × 10⁻⁴ of the wavelength); the polarisation bounds hold for a quarter-wave mirror's
+      own s and p at 45°
 - [ ] b: a cube reflects R and transmits T (1 − R) per face as by hand; `[[cube]]` equals
       separate elements; the substrate's shift t sin θ (1 − cos θ / √(n² − sin² θ)); power
       conserved to 1e-9; every existing golden result unchanged
@@ -380,8 +395,6 @@ corpus/detectors/      quantum efficiencies (from a file or a spec sheet, with i
 - **Q2** In the first reference case: which light images jRGECO (another Spectra X line, or
   a laser), one-photon or two-photon, and does all light share the objective? Which jRGECO,
   BFP and ChR2 variants, and which bandpass is in the 470 nm channel?
-- **Q3** Between points, OD or linear interpolation? Proposed: OD. It changes existing
-  results slightly between the points of steep curves; the difference would be reported.
 - **Q5** Must planar layouts branch, or are table layouts enough for cubes?
 - **Q7** Which signal: photons per second on the detector, or also per pixel and exposure,
   with read noise?

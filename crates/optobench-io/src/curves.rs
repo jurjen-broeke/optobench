@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! <data directory>/optobench/library/curves/<name>.csv    wavelength_um,reflectance,transmittance
+//!                                                         (other kinds: wavelength_um,value)
 //! <data directory>/optobench/library/curves/<name>.json   where it came from and how it was read
 //! ```
 //!
@@ -12,11 +13,17 @@
 //! layout and sidecar files.
 //! Imports are marked `redistribute = false` unless the user says otherwise: vendor data
 //! stays on the user's machine.
+//!
+//! A table is of one [`Kind`]: a filter's R and T (the default), a detector's quantum
+//! efficiency, a source's spectrum or an actuator's action spectrum. Only a filter's can
+//! be a coating. The record says what the table is worth: its floor, the angle, cone and
+//! polarisation it is for, and whether it is a design or measured, where the file says.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use optobench_trace::coating::CoatingCurve;
+use optobench_materials::Spectrum;
+use optobench_trace::coating::{AngleShift, CoatingCurve};
 use serde_json::{Value, json};
 
 use crate::sha256::sha256_hex;
@@ -25,6 +32,78 @@ use crate::store::check_name;
 /// `<root>/optobench/library/curves`.
 pub fn curves_directory(root: &Path) -> PathBuf {
     root.join("optobench").join("library").join("curves")
+}
+
+/// What a table is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// Reflectance and transmittance of a filter, beamsplitter or coating.
+    #[default]
+    Filter,
+    /// A detector's quantum efficiency, from 0 to 1.
+    Detector,
+    /// A light source's spectrum, relative.
+    Source,
+    /// An actuator's action spectrum (an opsin's), relative.
+    Actuator,
+}
+
+impl Kind {
+    /// From its name in the import parameters and the record.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Kind::Filter, Kind::Detector, Kind::Source, Kind::Actuator]
+            .into_iter()
+            .find(|k| k.name() == name)
+    }
+
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Filter => "filter",
+            Kind::Detector => "detector",
+            Kind::Source => "source",
+            Kind::Actuator => "actuator",
+        }
+    }
+
+    /// Whether its values are relative: any scale, not fractions.
+    fn relative(self) -> bool {
+        matches!(self, Kind::Source | Kind::Actuator)
+    }
+}
+
+/// The light a curve is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurvePolarization {
+    /// The average of s and p.
+    Average,
+    /// s-polarised.
+    S,
+    /// p-polarised.
+    P,
+}
+
+impl CurvePolarization {
+    /// From its name.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_lowercase().as_str() {
+            "average" | "a" | "avg" | "unpolarized" | "unpolarised" | "random" => {
+                Some(CurvePolarization::Average)
+            }
+            "s" => Some(CurvePolarization::S),
+            "p" => Some(CurvePolarization::P),
+            _ => None,
+        }
+    }
+
+    /// Its name in the record.
+    pub fn name(self) -> &'static str {
+        match self {
+            CurvePolarization::Average => "average",
+            CurvePolarization::S => "s",
+            CurvePolarization::P => "p",
+        }
+    }
 }
 
 /// What a column of the table holds.
@@ -78,12 +157,22 @@ pub struct Options {
     pub reflectance_zero: bool,
     /// The sheet of a spreadsheet; `None`: the first.
     pub sheet: Option<String>,
+    /// What the table is.
+    pub kind: Kind,
+    /// The polarisation it is for; `None`: from the file, when it says.
+    pub polarization: Option<CurvePolarization>,
+    /// The angle of incidence it is for (degrees); `None`: from the file, when it says.
+    pub angle_of_incidence: Option<f64>,
+    /// The coating's effective index, with which the curve moves with the angle of
+    /// incidence (`AngleShift`), and where that value comes from.
+    pub effective_index: Option<(f64, String)>,
 }
 
 /// A table as read, with what had to be adjusted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
-    /// (wavelength µm, R, T), increasing in wavelength.
+    /// (wavelength µm, R, T), increasing in wavelength. Kinds other than a filter have
+    /// their value in T, and R = 0.
     pub points: Vec<(f64, f64, f64)>,
     /// The columns as used.
     pub columns: Vec<Column>,
@@ -108,6 +197,33 @@ pub struct Table {
     /// The angle of incidence the curve was measured or designed for (degrees), when the
     /// file says (`AOI: 45`).
     pub angle_of_incidence: Option<f64>,
+    /// The half-angle of the cone of light it is for (degrees), when the file says
+    /// (`CHA: 0`).
+    pub cone_half_angle: Option<f64>,
+    /// The polarisation it is for, when the file says (`Polarization: A`).
+    pub polarization: Option<CurvePolarization>,
+    /// Whether the file calls it a design (`Theoretical Spectrum`).
+    pub design: bool,
+}
+
+/// The number a note gives after `label` (`AOI: 45`).
+fn note_number(notes: &[String], labels: &[&str]) -> Option<f64> {
+    notes.iter().find_map(|n| {
+        let lower = n.to_lowercase();
+        labels.iter().find_map(|label| {
+            let rest = if label.contains(' ') {
+                lower.split(label).nth(1)?
+            } else {
+                lower.strip_prefix(label)?
+            };
+            let digits: String = rest
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            digits.parse::<f64>().ok()
+        })
+    })
 }
 
 /// The cells of one line of delimited text: split on commas, semicolons or tabs (outside
@@ -136,15 +252,25 @@ fn cells(line: &str) -> Vec<String> {
 }
 
 /// Columns and units from a header row naming a wavelength.
-fn header_columns(row: &[String]) -> Option<(Vec<Column>, Option<bool>, Option<bool>)> {
+fn header_columns(row: &[String], kind: Kind) -> Option<(Vec<Column>, Option<bool>, Option<bool>)> {
     let lower: Vec<String> = row.iter().map(|c| c.to_lowercase()).collect();
     let wavelength = lower.iter().position(|c| c.contains("wavelength"))?;
+    // A kind other than a filter: its value is the first column after the wavelength's.
+    let value = (kind != Kind::Filter)
+        .then(|| (wavelength + 1..lower.len()).find(|&i| !lower[i].is_empty()))
+        .flatten();
     let columns: Vec<Column> = lower
         .iter()
         .enumerate()
         .map(|(i, c)| {
             if i == wavelength {
                 Column::Wavelength
+            } else if kind != Kind::Filter {
+                if Some(i) == value {
+                    Column::Transmittance
+                } else {
+                    Column::Skip
+                }
             } else if c.contains("transmi") {
                 Column::Transmittance
             } else if c.contains("reflect") {
@@ -226,7 +352,7 @@ fn read_lines(
         rows.iter()
             .take(100)
             .enumerate()
-            .find_map(|(i, r)| header_columns(r).map(|h| (i, h)))
+            .find_map(|(i, r)| header_columns(r, options.kind).map(|h| (i, h)))
     } else {
         None
     };
@@ -319,14 +445,20 @@ fn read_lines(
                 .any(|v| v > 1.5)
         });
     // Dividing keeps round numbers round (700 nm is 0.7 µm, 70 % is 0.7).
+    let percent = percent && !options.kind.relative();
     let scale = if percent { 100.0 } else { 1.0 };
     let unit = if nanometres { 1000.0 } else { 1.0 };
     let mut clipped_values = 0;
+    let most = if options.kind.relative() {
+        f64::INFINITY
+    } else {
+        1.0
+    };
     let mut clip = |v: f64| {
-        if !(0.0..=1.0).contains(&v) {
+        if !(0.0..=most).contains(&v) {
             clipped_values += 1;
         }
-        v.clamp(0.0, 1.0)
+        v.clamp(0.0, most)
     };
     let mut points: Vec<(f64, f64, f64)> = data
         .into_iter()
@@ -334,6 +466,7 @@ fn read_lines(
             let t = t.map(|t| clip(t / scale));
             let r = r.map(|r| clip(r / scale));
             let (r, t) = match (r, t) {
+                (_, Some(t)) if options.kind != Kind::Filter => (0.0, t),
                 (Some(r), Some(t)) => (r, t),
                 (None, Some(t)) if options.reflectance_zero => (0.0, t),
                 (None, Some(t)) => (1.0 - t, t),
@@ -349,27 +482,30 @@ fn read_lines(
     let repeated_wavelengths = before - points.len();
     let mut lowered_reflectance = 0;
     for p in &mut points {
-        if p.1 + p.2 > 1.0 {
+        if options.kind == Kind::Filter && p.1 + p.2 > 1.0 {
             p.1 = 1.0 - p.2;
             lowered_reflectance += 1;
         }
     }
-    // The angle of incidence the curve is for, when the notes say (`AOI: 45`).
-    let angle_of_incidence = notes.iter().find_map(|n| {
+    // What the curve is for, when the notes say (`AOI: 45`, `CHA: 0`, `Polarization: A`).
+    let angle_of_incidence = note_number(&notes, &["aoi", "angle of incidence"]);
+    let cone_half_angle = note_number(&notes, &["cha", "cone half angle"]);
+    let polarization = notes.iter().find_map(|n| {
         let lower = n.to_lowercase();
         let rest = lower
-            .strip_prefix("aoi")
-            .or_else(|| lower.split("angle of incidence").nth(1))?;
-        let digits: String = rest
-            .trim_start_matches(|c: char| !c.is_ascii_digit())
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        digits.parse::<f64>().ok()
+            .strip_prefix("polarization")
+            .or_else(|| lower.strip_prefix("polarisation"))?;
+        CurvePolarization::parse(rest.trim_matches(|c: char| !c.is_alphanumeric()))
     });
+    let design = notes
+        .iter()
+        .any(|n| n.to_lowercase().starts_with("theoretical"));
     Ok(Table {
         points,
         angle_of_incidence,
+        cone_half_angle,
+        polarization,
+        design,
         header: header_row.map(|i| rows[i].clone()),
         columns,
         nanometres,
@@ -508,15 +644,93 @@ fn import_bytes(
     check_name(name).map_err(|e| format!("{original}: {e}"))?;
     let path = Path::new(original);
     let table = read_file(bytes, options).map_err(|e| format!("{}: {e}", path.display()))?;
-    CoatingCurve::new(table.points.clone()).map_err(|e| format!("{}: {e:?}", path.display()))?;
+    let kind = options.kind;
+    let angle_of_incidence = options.angle_of_incidence.or(table.angle_of_incidence);
+    let polarization = options.polarization.or(table.polarization);
+    let mut floor = None;
+    if kind == Kind::Filter {
+        let curve = CoatingCurve::new(table.points.clone())
+            .map_err(|e| format!("{}: {e:?}", path.display()))?;
+        floor = curve.floor();
+        if let Some((effective_index, _)) = &options.effective_index {
+            let angle = angle_of_incidence.ok_or_else(|| {
+                format!(
+                    "{}: an effective index needs the angle of incidence the curve is for",
+                    path.display()
+                )
+            })?;
+            curve
+                .with_angle_shift(AngleShift {
+                    angle: angle.to_radians(),
+                    effective_index: *effective_index,
+                })
+                .map_err(|_| {
+                    format!(
+                        "{}: the angle is from 0 to 90° and the effective index above 1",
+                        path.display()
+                    )
+                })?;
+        }
+    } else {
+        if options.effective_index.is_some() {
+            return Err(format!(
+                "{}: an effective index belongs to a filter",
+                path.display()
+            ));
+        }
+        if table.points.iter().all(|p| p.2 <= 0.0) {
+            return Err(format!("{}: every value is zero", path.display()));
+        }
+    }
+    // A table that says it is something else than it was imported as.
+    let mut warnings: Vec<String> = Vec::new();
+    if kind == Kind::Filter {
+        let said = table
+            .notes
+            .iter()
+            .map(String::as_str)
+            .chain(table.header.iter().flatten().map(String::as_str))
+            .chain(path.file_name().and_then(|n| n.to_str()))
+            .find_map(|text| {
+                let lower = text.to_lowercase();
+                [
+                    "camera",
+                    "detector",
+                    "quantum efficiency",
+                    "photomultiplier",
+                ]
+                .into_iter()
+                .find(|word| lower.contains(word))
+            });
+        if let Some(word) = said {
+            warnings.push(format!(
+                "the file mentions \"{word}\" but was imported as a filter (R = 1 − T); for a detector's quantum efficiency import it with kind = \"detector\""
+            ));
+        }
+    }
     let directory = curves_directory(root);
     let csv_path = directory.join(format!("{name}.csv"));
     let json_path = directory.join(format!("{name}.json"));
     let sha256 = sha256_hex(bytes);
+    // The sets the curve came in: a dichroic can be part of several.
+    let mut sets: Vec<String> = set.map(str::to_owned).into_iter().collect();
     if let Ok(existing) = fs::read_to_string(&json_path) {
-        let same = serde_json::from_str::<Value>(&existing)
-            .ok()
-            .is_some_and(|v| v["sha256"] == sha256);
+        let old = serde_json::from_str::<Value>(&existing).ok();
+        let same = old.as_ref().is_some_and(|v| v["sha256"] == sha256);
+        if let Some(old) = old.filter(|_| same) {
+            let earlier = old["sets"].as_array().cloned().unwrap_or_default();
+            // Records before 0.10 hold one `set`.
+            for name in earlier
+                .iter()
+                .chain([&old["set"]])
+                .filter_map(Value::as_str)
+            {
+                if !sets.iter().any(|s| s == name) {
+                    sets.push(name.to_owned());
+                }
+            }
+            sets.sort();
+        }
         if !same && !replace {
             return Err(format!(
                 "a curve `{name}` is already in the library ({}); pass `replace` to overwrite it",
@@ -525,25 +739,42 @@ fn import_bytes(
         }
     }
     fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
-    let mut csv = String::from("wavelength_um,reflectance,transmittance\n");
+    let mut csv = String::from(if kind == Kind::Filter {
+        "wavelength_um,reflectance,transmittance\n"
+    } else {
+        "wavelength_um,value\n"
+    });
     for (w, r, t) in &table.points {
-        csv.push_str(&format!("{w},{r},{t}\n"));
+        csv.push_str(&if kind == Kind::Filter {
+            format!("{w},{r},{t}\n")
+        } else {
+            format!("{w},{t}\n")
+        });
     }
     fs::write(&csv_path, csv).map_err(|e| format!("{}: {e}", csv_path.display()))?;
     let (first, last) = (table.points[0].0, table.points[table.points.len() - 1].0);
     let record = json!({
         "name": name,
+        "kind": kind.name(),
         "source": source,
         "original_path": original,
-        "set": set,
-        "angle_of_incidence_deg": table.angle_of_incidence,
+        "sets": sets,
+        "angle_of_incidence_deg": angle_of_incidence,
+        "cone_half_angle_deg": table.cone_half_angle,
+        "polarization": polarization.map(CurvePolarization::name),
+        "design": table.design,
+        "floor": floor,
+        "effective_index": options.effective_index.as_ref().map(|(n, _)| *n),
+        "effective_index_source": options.effective_index.as_ref().map(|(_, s)| s),
         "sha256": sha256,
         "sheet": table.sheet,
         "header": table.header,
         "columns": table.columns.iter().map(|c| c.name()).collect::<Vec<_>>(),
         "wavelength_unit": if table.nanometres { "nm" } else { "um" },
         "percent": table.percent,
-        "reflectance": if table.columns.contains(&Column::Reflectance) {
+        "reflectance": if kind != Kind::Filter {
+            "none"
+        } else if table.columns.contains(&Column::Reflectance) {
             "measured"
         } else if options.reflectance_zero {
             "0"
@@ -551,6 +782,7 @@ fn import_bytes(
             "1 - transmittance"
         },
         "notes": table.notes,
+        "warnings": warnings,
         "rows": table.points.len(),
         "range_um": [first, last],
         "skipped_lines": table.skipped_lines,
@@ -564,13 +796,42 @@ fn import_bytes(
     Ok(record)
 }
 
-/// The curve stored under `name`.
-pub fn load(root: &Path, name: &str) -> Result<CoatingCurve, String> {
+/// The kind of table a record is of (records before 0.10 are filters').
+pub fn kind_of(record: &Value) -> Kind {
+    record["kind"]
+        .as_str()
+        .and_then(Kind::parse)
+        .unwrap_or_default()
+}
+
+/// How a record's curve moves with the angle of incidence, if it does.
+pub fn shift_of(record: &Value) -> Option<AngleShift> {
+    Some(AngleShift {
+        angle: record["angle_of_incidence_deg"].as_f64()?.to_radians(),
+        effective_index: record["effective_index"].as_f64()?,
+    })
+}
+
+fn stored_text(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
     check_name(name).map_err(|e| e.to_string())?;
     let path = curves_directory(root).join(format!("{name}.csv"));
     let text = fs::read_to_string(&path).map_err(|_| {
         format!("no curve `{name}` in the library (see the `curves` command and `import-curve`)")
     })?;
+    Ok((path, text))
+}
+
+/// The R/T curve stored under `name`; an error if it is of another kind than a filter.
+pub fn load(root: &Path, name: &str) -> Result<CoatingCurve, String> {
+    let (path, text) = stored_text(root, name)?;
+    let record = record(root, name).unwrap_or(Value::Null);
+    let kind = kind_of(&record);
+    if kind != Kind::Filter {
+        return Err(format!(
+            "curve `{name}` is a {}'s, not a filter's R and T",
+            kind.name()
+        ));
+    }
     let options = Options {
         columns: Some(vec![
             Column::Wavelength,
@@ -581,8 +842,39 @@ pub fn load(root: &Path, name: &str) -> Result<CoatingCurve, String> {
         percent: Some(false),
         ..Options::default()
     };
+    let wrong = |e: String| format!("{}: {e}", path.display());
+    let table = read_table(&text, &options).map_err(wrong)?;
+    let curve = CoatingCurve::new(table.points).map_err(|e| wrong(format!("{e:?}")))?;
+    match shift_of(&record) {
+        Some(shift) => curve
+            .with_angle_shift(shift)
+            .map_err(|e| wrong(format!("{e:?}"))),
+        None => Ok(curve),
+    }
+}
+
+/// The spectrum of kind `kind` (not a filter) stored under `name`.
+pub fn load_spectrum(root: &Path, name: &str, kind: Kind) -> Result<Spectrum, String> {
+    let (path, text) = stored_text(root, name)?;
+    let found = kind_of(&record(root, name)?);
+    if found != kind || kind == Kind::Filter {
+        return Err(format!(
+            "curve `{name}` is a {}'s, not a {}'s",
+            found.name(),
+            kind.name()
+        ));
+    }
+    let options = Options {
+        columns: Some(vec![Column::Wavelength, Column::Transmittance]),
+        nanometres: Some(false),
+        percent: Some(false),
+        kind,
+        ..Options::default()
+    };
     let table = read_table(&text, &options).map_err(|e| format!("{}: {e}", path.display()))?;
-    CoatingCurve::new(table.points).map_err(|e| format!("{}: {e:?}", path.display()))
+    Ok(Spectrum::Table(
+        table.points.into_iter().map(|(w, _, v)| (w, v)).collect(),
+    ))
 }
 
 /// The record of the curve stored under `name`: where it came from and how it was read.
@@ -833,8 +1125,29 @@ mod tests {
         .expect("imports the set");
         let names: Vec<&str> = records.iter().filter_map(|r| r["name"].as_str()).collect();
         assert_eq!(names, vec!["ff01-500_20", "di01-r450"]);
-        assert!(records.iter().all(|r| r["set"] == "set-1"));
+        assert!(records.iter().all(|r| r["sets"] == json!(["set-1"])));
         assert_eq!(records[1]["angle_of_incidence_deg"], 45.0);
+        assert_eq!(records[1]["polarization"], "average");
+        assert_eq!(records[1]["kind"], "filter");
+        assert_eq!(records[1]["design"], true);
+        // The same file in another set: the curve is in both.
+        let again = root.join("SET-2.zip");
+        fs::write(
+            &again,
+            stored_zip(&[("SET-2/Di01-R450.txt", vendor_text("Di01-R450", 45))]),
+        )
+        .expect("written");
+        let both = import(
+            &root,
+            &again,
+            None,
+            &Options::default(),
+            "test",
+            false,
+            false,
+        )
+        .expect("imports the second set");
+        assert_eq!(both[0]["sets"], json!(["set-1", "set-2"]));
         assert!(load(&root, "di01-r450").is_ok());
         // With a name, it prefixes the set's curves.
         let records = import(
@@ -895,7 +1208,8 @@ mod tests {
                 from_outside: true,
             })
             .expect("in range");
-        assert!((response.transmittance - 0.5).abs() < 1e-12);
+        // Halfway between 0.1 and 0.9 in optical density: √(0.1 · 0.9).
+        assert!((response.transmittance - 0.3).abs() < 1e-12);
         // A different file under the same name needs `replace`.
         fs::write(&file, "nm,T\n400,20\n500,90\n").expect("written");
         assert!(
@@ -922,6 +1236,99 @@ mod tests {
         .expect("replaced");
         assert_eq!(list(&root).expect("lists").len(), 1);
         assert!(load(&root, "other").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detectors_and_sources_are_kept_apart_from_filters() {
+        let root = std::env::temp_dir().join(format!("optobench-kinds-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("scratch");
+        // Made-up values, in the layout of a spectra viewer's export: `%` lines, tabs.
+        let camera = root.join("Camera X.txt");
+        fs::write(
+            &camera,
+            "% Camera X\r\n% Source: https://example.org/x.pdf\r\n\r\n400.0\t0.5\r\n500.0\t0.8\r\n",
+        )
+        .expect("written");
+        let bring = |kind: Kind, name: &str, file: &Path| {
+            let options = Options {
+                kind,
+                ..Options::default()
+            };
+            import(&root, file, Some(name), &options, "test", false, false).map(|r| r[0].clone())
+        };
+        // As a filter: taken, with a warning that names what the file says.
+        let wrong = bring(Kind::Filter, "wrong", &camera).expect("imports");
+        assert!(
+            wrong["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("camera") && w.contains("detector"))
+        );
+        let right = bring(Kind::Detector, "camera", &camera).expect("imports");
+        assert_eq!(right["warnings"], json!([]));
+        assert_eq!(right["reflectance"], "none");
+        assert_eq!(
+            right["notes"][1], "% Source: https://example.org/x.pdf",
+            "the file's own source is kept"
+        );
+        let spectrum = load_spectrum(&root, "camera", Kind::Detector).expect("a detector's");
+        assert!((spectrum.at(0.45).expect("in range") - 0.65).abs() < 1e-12);
+        assert!(load(&root, "camera").is_err_and(|e| e.contains("detector")));
+        assert!(load_spectrum(&root, "camera", Kind::Source).is_err());
+        assert!(load_spectrum(&root, "wrong", Kind::Detector).is_err());
+        // A source's values are relative: kept as they are, percent or not, its value
+        // the column after the wavelength.
+        let lamp = root.join("lamp.csv");
+        fs::write(
+            &lamp,
+            "Wavelength (um),Counts,Error\n0.46,1200,3\n0.47,55000,4\n0.48,-2,4\n",
+        )
+        .expect("written");
+        let record = bring(Kind::Source, "lamp", &lamp).expect("imports");
+        assert_eq!(record["percent"], false);
+        assert_eq!(record["clipped_values"], 1);
+        let Ok(Spectrum::Table(rows)) = load_spectrum(&root, "lamp", Kind::Source) else {
+            panic!("a table");
+        };
+        assert_eq!(rows, vec![(0.46, 1200.0), (0.47, 55000.0), (0.48, 0.0)]);
+        // A quantum efficiency in percent.
+        let table = read_table(
+            "Wavelength (nm),QE (%)\n500,80\n600,1.2\n",
+            &Options {
+                kind: Kind::Detector,
+                ..Options::default()
+            },
+        )
+        .expect("reads");
+        assert!(table.percent && (table.points[0].2 - 0.8).abs() < 1e-15);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_effective_index_is_stored_with_its_source() {
+        let root = std::env::temp_dir().join(format!("optobench-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("scratch");
+        let file = root.join("band.csv");
+        fs::write(&file, "nm,T\n400,0.1\n500,0.9\n600,0.1\n").expect("written");
+        let mut options = Options {
+            effective_index: Some((1.8, "made up".into())),
+            ..Options::default()
+        };
+        let bring = |o: &Options| import(&root, &file, None, o, "test", false, false);
+        assert!(
+            bring(&options).is_err_and(|e| e.contains("angle of incidence")),
+            "the angle the curve is for is not known"
+        );
+        options.angle_of_incidence = Some(0.0);
+        let record = bring(&options).expect("imports")[0].clone();
+        assert_eq!(record["effective_index"], 1.8);
+        assert_eq!(record["effective_index_source"], "made up");
+        let curve = load(&root, "band").expect("loads");
+        assert_eq!(curve.angle_shift(), shift_of(&record));
+        options.effective_index = Some((0.9, "too low".into()));
+        assert!(bring(&options).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }
