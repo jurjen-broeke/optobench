@@ -88,6 +88,8 @@ fn step_lens_traces_like_the_same_lens_defined_inline() {
         fluorophores: Vec::new(),
         thermal: Vec::new(),
         tolerances: Vec::new(),
+        light_paths: Vec::new(),
+        actuators: Vec::new(),
     };
     let a = from_step.trace().expect("traces");
     let b = inline.trace().expect("traces");

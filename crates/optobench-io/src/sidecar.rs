@@ -899,6 +899,8 @@ pub fn read_with_step(
         fluorophores: Vec::new(),
         thermal: Vec::new(),
         tolerances: Vec::new(),
+        light_paths: Vec::new(),
+        actuators: Vec::new(),
     };
     let mut tagged = vec![false; bodies.len()];
     // Bodies an element names, tagged or not (a library part's mount).

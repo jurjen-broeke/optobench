@@ -19,9 +19,10 @@ use optobench_math::Vec3;
 use optobench_scene::spectrum::Light;
 use optobench_scene::{Built, ElementKind, Scene, disk_samples, spectrum};
 use optobench_trace::Ray;
-use optobench_trace::nonsequential::{Act, End, Launch, Monitor, RayRecord, Role};
+use optobench_trace::nonsequential::{Act, End, Launch, Monitor, RayRecord};
 
 use crate::emission::owner_id;
+use crate::fluorescence::objective_na;
 use crate::light::{Summary, summary};
 
 /// Reflections followed, as a share of the launched power.
@@ -380,17 +381,4 @@ pub fn leak(scene: &Scene, source: usize, settings: &LeakSettings) -> Result<Lea
         below_cutoff: ledger.below_cutoff + second_ledger.below_cutoff,
         outside_curves: ledger.outside_curves + second_ledger.outside_curves,
     })
-}
-
-/// The greatest NA of the ideal objectives of a system, if it has any.
-fn objective_na(built: &Built) -> Option<f64> {
-    built
-        .system
-        .faces
-        .iter()
-        .filter_map(|f| match &f.role {
-            Role::ObjectiveFront { objective } => Some(objective.na),
-            _ => None,
-        })
-        .fold(None, |m: Option<f64>, na| Some(m.map_or(na, |m| m.max(na))))
 }

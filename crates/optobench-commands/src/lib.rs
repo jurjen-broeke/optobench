@@ -33,6 +33,7 @@ mod materials;
 mod moves;
 mod optimize;
 mod parts;
+mod paths;
 mod psf;
 mod sweep;
 mod tolerance;
@@ -282,6 +283,30 @@ const STANDARD: &[Command] = &[
         effect: Effect::Read,
         summary: "the excitation light that reaches the detectors, by reflection and scattered back by the sample, and what held it back",
         handler: light::leak,
+    },
+    Command {
+        id: "fluorescence",
+        label: "Fluorescence",
+        icon: "emission",
+        effect: Effect::Read,
+        summary: "one-photon fluorescence on the detectors: each dye's signal, crosstalk, leak and signal to noise",
+        handler: paths::fluorescence,
+    },
+    Command {
+        id: "separation",
+        label: "Light Path Separation",
+        icon: "emission",
+        effect: Effect::Read,
+        summary: "each light path alone: its light in the sample, on actuators, dyes and detectors",
+        handler: paths::separation,
+    },
+    Command {
+        id: "combinations",
+        label: "Filter Combinations",
+        icon: "curve",
+        effect: Effect::Read,
+        summary: "every combination of candidate filters, ranked by how well it keeps the light paths apart",
+        handler: paths::combinations,
     },
     Command {
         id: "embed",

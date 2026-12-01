@@ -237,6 +237,9 @@ fn breakpoints(scene: &Scene, built: &Built) -> Vec<f64> {
             table_marks(cross_section, &mut out);
         }
     }
+    for actuator in &scene.actuators {
+        table_marks(&actuator.action, &mut out);
+    }
     for element in &scene.elements {
         if let crate::ElementKind::Sample {
             diffuse: Some(diffuse),

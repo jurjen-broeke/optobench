@@ -1193,6 +1193,8 @@ mod tests {
             fluorophores: Vec::new(),
             thermal: Vec::new(),
             tolerances: Vec::new(),
+            light_paths: Vec::new(),
+            actuators: Vec::new(),
         }
     }
 
