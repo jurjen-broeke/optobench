@@ -53,11 +53,25 @@
 //! `travel` (the whole travel, the part placed in its middle), or neither (unlimited).
 //! Designs name it by its key, `mount = "thorlabs/CXY1A"` (see `mounts`).
 
+//! A filter cube's housing (M21b) is a part file of `type = "cube"`, its sizes (mm) from its
+//! drawing or STEP file (`source`), and nothing optical; a `[[cube]]` names it:
+//!
+//! ```toml
+//! type = "cube"
+//! side = 50.0                       # the square footprint, across the ports
+//! height = 55.0
+//! axis_height = 30.0                # the optical axes above the base
+//! port_diameter = 23.0
+//! exciter_seat = 16.0               # from the axes' crossing to the filter's nearer face
+//! emitter_seat = 16.0
+//! emission_tilt_deg = 0             # optional: the emission seat's tilt, when it is used
+//! ```
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use optobench_library::{
-    Adjuster, AdjusterKind, Glass, Library, Outline, Part, PartSurface, PartType, Reach,
+    Adjuster, AdjusterKind, CubeShape, Glass, Library, Outline, Part, PartSurface, PartType, Reach,
 };
 use optobench_materials::Medium;
 use optobench_math::Vec3;
@@ -99,6 +113,9 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
     if root.get("type").and_then(Value::as_str) == Some("mount") {
         return parse_mount(&root, &item);
     }
+    if root.get("type").and_then(Value::as_str) == Some("cube") {
+        return parse_cube(&root, &item);
+    }
     check_keys(
         &root,
         &[
@@ -127,7 +144,7 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
         "mirror" => PartType::Mirror,
         other => {
             return Err(error(format!(
-                "{}: type `{other}` is not known; use \"lens\", \"filter\", \"mirror\" or \"mount\"",
+                "{}: type `{other}` is not known; use \"lens\", \"filter\", \"mirror\", \"mount\" or \"cube\"",
                 item.context
             )));
         }
@@ -234,6 +251,7 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
         coatings,
         products,
         adjusters: Vec::new(),
+        cube: None,
     };
     named(part, &item.context)
 }
@@ -249,6 +267,69 @@ fn named(part: Part, context: &str) -> Result<Part, FileError> {
     }
     part.check().map_err(|e| error(format!("{context}: {e}")))?;
     Ok(part)
+}
+
+/// The sizes of a cube (a part file's, or a `[[cube]]`'s `housing`).
+pub(crate) const CUBE_SIZES: &[&str] = &[
+    "side",
+    "height",
+    "axis_height",
+    "port_diameter",
+    "exciter_seat",
+    "emitter_seat",
+    "emission_tilt_deg",
+];
+
+/// Reads a cube's sizes.
+pub(crate) fn cube_shape(item: &Item) -> Result<CubeShape, FileError> {
+    let shape = CubeShape {
+        side: item.positive("side")?,
+        height: item.positive("height")?,
+        axis_height: item.positive("axis_height")?,
+        port_diameter: item.positive("port_diameter")?,
+        exciter_seat: item.positive("exciter_seat")?,
+        emitter_seat: item.positive("emitter_seat")?,
+        emission_tilt: item.optional_number("emission_tilt_deg", 0.0)?,
+    };
+    shape
+        .check()
+        .map_err(|e| error(format!("{}: {e}", item.context)))?;
+    Ok(shape)
+}
+
+/// A part file of `type = "cube"`.
+fn parse_cube(root: &Table, item: &Item) -> Result<Part, FileError> {
+    let keys: Vec<&str> = [
+        "format", "kind", "part", "vendor", "type", "source", "notes",
+    ]
+    .iter()
+    .chain(CUBE_SIZES)
+    .copied()
+    .collect();
+    check_keys(root, &keys, &item.context)?;
+    if item.text("source")?.trim().is_empty() {
+        return Err(error(format!(
+            "{}: say where the sizes come from (`source`, its drawing or STEP file)",
+            item.context
+        )));
+    }
+    let part = Part {
+        vendor: item.text("vendor")?.to_owned(),
+        number: item.text("part")?.to_owned(),
+        part_type: PartType::Cube,
+        source: item.text("source")?.to_owned(),
+        outline: None,
+        clear_aperture: None,
+        surfaces: Vec::new(),
+        thickness: Vec::new(),
+        glass: Vec::new(),
+        coating: None,
+        coatings: Vec::new(),
+        products: Vec::new(),
+        adjusters: Vec::new(),
+        cube: Some(cube_shape(item)?),
+    };
+    named(part, &item.context)
 }
 
 /// A part file of `type = "mount"`.
@@ -310,6 +391,7 @@ fn parse_mount(root: &Table, item: &Item) -> Result<Part, FileError> {
         coatings: Vec::new(),
         products: Vec::new(),
         adjusters,
+        cube: None,
     };
     named(part, context)
 }

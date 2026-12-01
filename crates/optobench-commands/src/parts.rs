@@ -69,6 +69,26 @@ pub(crate) fn part_json(part: &Part, file: Option<&Path>) -> Value {
         }
         return value;
     }
+    if let Some(cube) = &part.cube {
+        let mut value = json!({
+            "key": part.key(),
+            "part": part.number,
+            "vendor": part.vendor,
+            "type": part.part_type.as_str(),
+            "source": part.source,
+            "side_mm": cube.side,
+            "height_mm": cube.height,
+            "axis_height_mm": cube.axis_height,
+            "port_diameter_mm": cube.port_diameter,
+            "exciter_seat_mm": cube.exciter_seat,
+            "emitter_seat_mm": cube.emitter_seat,
+            "emission_tilt_deg": cube.emission_tilt,
+        });
+        if let Some(file) = file {
+            value["file"] = json!(file.to_string_lossy());
+        }
+        return value;
+    }
     let mut value = json!({
         "key": part.key(),
         "part": part.number,

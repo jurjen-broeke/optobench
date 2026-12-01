@@ -73,7 +73,7 @@ pub fn focus(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Focus
             continue;
         }
         // The launch height from the source the ray came from (the nearest source axis).
-        let launch = record.launched.position;
+        let launch = record.origin.position;
         let height = scene
             .sources
             .iter()

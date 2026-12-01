@@ -140,6 +140,23 @@
 //! diameter = 25.4
 //! clear_aperture = 22.9
 //!
+//! [[element]]
+//! id = "EX"
+//! kind = "filter"                   # or "beamsplitter": flat plates, see `plates`
+//! at = 190.0
+//! curve = "ff01-466-40"
+//!
+//! # [[cube]] ...                    # table layouts: an exciter, beamsplitter and emitter
+//!                                   # placed as one, see `cubes`
+//!
+//! [[proxy]]
+//! id = "housing"
+//! kind = "housing"                  # a box of thin walls around its place, distances (mm)
+//! at = 200.0                        # of the walls across −x, −y, −z and +x, +y, +z, and
+//! low = [20, 20, 20]                # the diameters of round openings on the axes in the
+//! high = [20, 20, 20]               # walls −x, +x, −y, +y, −z, +z (0: closed)
+//! openings = [0, 0, 0, 0, 23, 23]
+//!
 //! [[proxy]]
 //! id = "tube"
 //! kind = "tube"                     # inner_diameter; planar: from, to; table: hole, height, axis, length
@@ -212,7 +229,7 @@
 //! the format tag and the kind, a newer format is refused, and an unknown key is an error
 //! naming the closest valid key. Lengths are in mm, angles in degrees.
 
-use optobench_library::{CoatingSpec, Library, Outline, Part};
+use optobench_library::{CoatingSpec, Library, Outline, Part, PartType};
 use optobench_scene::dof::{Dof, Motion, Target};
 
 use crate::coatings::CurveLookup;
@@ -788,8 +805,13 @@ fn library_part(item: &Item, library: &Library) -> Result<Option<Part>, FileErro
     })?;
     if !part.part_type.is_optic() {
         return Err(error(format!(
-            "{}: part `{key}` is a mount; give it with `mount = \"{key}\"`",
-            item.context
+            "{}: part `{key}` is a {}; give it with {}",
+            item.context,
+            part.part_type.as_str(),
+            match part.part_type {
+                PartType::Cube => format!("a [[cube]]'s `library = \"{key}\"`"),
+                _ => format!("`mount = \"{key}\"`"),
+            }
         )));
     }
     let reversed = match item.table.get("reversed") {
@@ -1604,6 +1626,7 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
     // Embedded values (`[resolved]`) first, then the user's own data.
     let embedded = crate::resolved::read(&root)?;
     let merged_library = embedded.library(lookups.library)?;
+    crate::cubes::expand(&mut root, &merged_library)?;
     crate::mounts::expand(&mut root, &merged_library)?;
     crate::groups::expand(&mut root, false)?;
     let merged_materials = |name: &str| {
@@ -1790,7 +1813,12 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             _ => item.text("kind")?,
         };
         if let Some(part) = &part {
-            if part.part_type.transmits() != (kind == "lens") {
+            let fits = match kind {
+                "lens" => part.part_type.transmits(),
+                "filter" | "beamsplitter" => part.part_type == PartType::Filter,
+                _ => !part.part_type.transmits(),
+            };
+            if !fits {
                 return Err(error(format!(
                     "{}: part `{}` is a {}, not a {kind}",
                     item.context,
@@ -1952,6 +1980,44 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
                     },
                 });
             }
+            "filter" | "beamsplitter" => {
+                let splits = kind == "beamsplitter";
+                let mut keys = with(position, crate::plates::KEYS);
+                if splits {
+                    keys.extend(crate::plates::SPLITTER_KEYS);
+                }
+                let frame = match &placement {
+                    Placement::Planar(layout) if splits => {
+                        keys.extend(["fold", "reflects"]);
+                        check_keys(item.table, &keys, &item.context)?;
+                        let turn = match (
+                            item.table.contains_key("fold"),
+                            item.table.contains_key("reflects"),
+                        ) {
+                            (true, false) => item.number("fold")?,
+                            (false, true) => item.number("reflects")?,
+                            _ => {
+                                return Err(error(format!(
+                                    "{}: in a planar layout give `fold` (the axis goes on along the reflected light) or `reflects` (it goes straight on), in degrees",
+                                    item.context
+                                )));
+                            }
+                        };
+                        layout
+                            .reflecting_frame(item.number("at")?, turn)
+                            .map_err(|e| error(format!("{}: {e}", item.context)))?
+                    }
+                    _ => {
+                        check_keys(item.table, &keys, &item.context)?;
+                        placement.frame(item)?
+                    }
+                };
+                scene.elements.push(Element {
+                    id,
+                    frame,
+                    kind: crate::plates::plate(item, part.as_ref(), splits, &frame, lookups)?,
+                });
+            }
             "mirror" => {
                 let mut keys = with(
                     position,
@@ -1998,7 +2064,7 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             }
             other => {
                 return Err(error(format!(
-                    "{}: element kind `{other}` is not known; use \"lens\" or \"mirror\"",
+                    "{}: element kind `{other}` is not known; use \"lens\", \"ideal_lens\", \"mirror\", \"filter\", \"beamsplitter\", \"objective\" or \"sample\"",
                     item.context
                 )));
             }
@@ -2085,9 +2151,37 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
                     },
                 )
             }
+            "housing" => {
+                check_keys(
+                    item.table,
+                    &with(position, &["id", "kind", "low", "high", "openings", "dof"]),
+                    &item.context,
+                )?;
+                let walls = |key: &str| -> Result<[f64; 3], FileError> {
+                    let v = item.vector(key)?;
+                    Ok([v.x, v.y, v.z])
+                };
+                let openings = item.numbers("openings", Some(6))?;
+                if openings.iter().any(|d| !(*d >= 0.0 && d.is_finite())) {
+                    return Err(error(format!(
+                        "{}: `openings` are diameters (mm), 0 for a closed wall",
+                        item.context
+                    )));
+                }
+                let mut six = [0.0; 6];
+                six.copy_from_slice(&openings);
+                (
+                    placement.frame(&item)?,
+                    ProxyKind::Housing {
+                        low: walls("low")?,
+                        high: walls("high")?,
+                        openings: six,
+                    },
+                )
+            }
             other => {
                 return Err(error(format!(
-                    "{}: proxy kind `{other}` is not known; use \"tube\" or \"plate\"",
+                    "{}: proxy kind `{other}` is not known; use \"tube\", \"plate\" or \"housing\"",
                     item.context
                 )));
             }

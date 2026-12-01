@@ -106,10 +106,14 @@ fn trace_uses(
                     elements
                         .iter()
                         .filter_map(|e| e.get("library").and_then(Toml::as_str))
-                        .filter_map(|key| library.get(key).map(Part::key))
-                        .collect()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
+                .into_iter()
+                .chain(optobench_io::cubes::library_keys(&root))
+                .filter_map(|key| library.get(&key).map(Part::key))
+                .collect()
         }
     };
     // Mounts named from the library (not the file's own `[[mount]]`).

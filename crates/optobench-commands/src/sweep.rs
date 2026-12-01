@@ -113,10 +113,20 @@ pub(crate) fn sweep(parameters: &Parameters) -> Result<Value, CommandError> {
                 let origin = source.frame.origin();
                 let axis = source.frame.axes()[2];
                 let record = traced.records.iter().find(|r| {
-                    r.generation == 0
+                    !r.child
                         && (r.launched.position - origin).length() < 1e-9
                         && (r.launched.direction - axis).length() < 1e-9
                 })?;
+                // With beamsplitters, the branch that takes the most power to a detector.
+                let splits = built.system.faces.iter().any(|f| {
+                    matches!(f.role, optobench_trace::nonsequential::Role::Refract { splits: true, .. })
+                });
+                let followed = splits.then(|| {
+                    built
+                        .system
+                        .trace_reaching(record.launched, |r| matches!(r.end, optobench_trace::nonsequential::End::Detected { .. }))
+                });
+                let record = followed.as_ref().unwrap_or(record);
                 // Walk the path: `points[k + 1]` is where the ray met `faces[k]`.
                 let mut hits = Vec::new();
                 for (k, &face) in record.faces.iter().enumerate() {

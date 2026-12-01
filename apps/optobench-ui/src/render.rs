@@ -206,10 +206,14 @@ pub struct Renderer {
 pub fn style_of(role: &str) -> ([f32; 3], f32, [u8; 4]) {
     match role {
         "lens" => ([0.55, 0.82, 0.95], 0.38, [120, 205, 240, 255]),
+        "filter" => ([0.62, 0.84, 0.64], 0.42, [110, 190, 120, 255]),
+        "beamsplitter" => ([0.78, 0.68, 0.90], 0.42, [170, 130, 210, 255]),
         "mirror" => ([0.86, 0.88, 0.92], 1.0, [70, 76, 88, 255]),
         "detector" => ([0.93, 0.78, 0.31], 1.0, [120, 96, 30, 255]),
         // A sample's layers, see-through so the focus inside shows.
         "sample" => ([0.42, 0.62, 0.86], 0.22, [90, 140, 200, 160]),
+        // A cube's housing, see-through so its optics show.
+        "housing" => ([0.60, 0.63, 0.68], 0.15, [90, 96, 108, 200]),
         // An ideal objective's pupil disc.
         "objective" => ([0.30, 0.33, 0.40], 1.0, [214, 128, 36, 255]),
         _ => ([0.60, 0.63, 0.68], 1.0, [36, 40, 48, 200]),

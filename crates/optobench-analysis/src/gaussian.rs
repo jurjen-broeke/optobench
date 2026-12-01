@@ -176,7 +176,17 @@ pub fn gaussian(scene: &Scene, source: usize) -> Result<Vec<BeamAt>, String> {
         launch(origin + ay * dh, az)?,
         launch(origin, az + ay * du)?,
     ];
-    let records: Vec<RayRecord> = rays.iter().map(|r| built.system.trace(*r)).collect();
+    // With beamsplitters, the branch that takes the most power to a detector, and its
+    // neighbours along the same faces.
+    let chief = built
+        .system
+        .trace_reaching(rays[0], |r| matches!(r.end, End::Detected { .. }));
+    let mut records = vec![chief.clone()];
+    records.extend(
+        rays[1..]
+            .iter()
+            .map(|r| built.system.trace_reaching(*r, |n| n.faces == chief.faces)),
+    );
     let chief = &records[0];
 
     // The planes: each element the chief ray meets (its first face there), then the

@@ -1743,7 +1743,7 @@ impl App {
                     .filter(|&i| {
                         matches!(
                             scene.items[i].role.as_str(),
-                            "lens" | "mirror" | "objective" | "sample"
+                            "lens" | "mirror" | "filter" | "beamsplitter" | "objective" | "sample"
                         )
                     })
                     .collect();
@@ -2349,7 +2349,10 @@ impl App {
                     .items
                     .iter()
                     .filter(|i| {
-                        matches!(i.role.as_str(), "lens" | "mirror" | "objective" | "sample")
+                        matches!(
+                            i.role.as_str(),
+                            "lens" | "mirror" | "filter" | "beamsplitter" | "objective" | "sample"
+                        )
                     })
                     .count();
                 notes.push((true, format!("{optics} optical item(s)")));

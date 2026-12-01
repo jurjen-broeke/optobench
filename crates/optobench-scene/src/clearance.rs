@@ -765,6 +765,16 @@ impl Scene {
                     let last = surfaces.last().map_or(0.0, |s| sag(s.radius, r));
                     disc(f, r, first.min(0.0), (length + last).max(length))
                 }
+                ElementKind::Plate {
+                    outline, thickness, ..
+                } => match *outline {
+                    crate::PlateOutline::Round { diameter } => {
+                        disc(f, 0.5 * diameter, 0.0, *thickness)
+                    }
+                    crate::PlateOutline::Rectangular { width, height } => {
+                        slab(f, 0.5 * width, 0.5 * height, 0.0, *thickness)
+                    }
+                },
                 ElementKind::Mirror { diameter, .. } => disc(f, 0.5 * diameter, -6.0, 0.0),
                 ElementKind::IdealLens { diameter, .. }
                 | ElementKind::Objective { diameter, .. } => disc(f, 0.5 * diameter, -1.0, 1.0),
@@ -827,6 +837,24 @@ impl Scene {
                     );
                     faces.push(around(f, hole, -1.0, 1.0, true));
                     faces
+                }
+                // Its outside: what moves elsewhere keeps clear of the whole cube. Its own
+                // optics move with it.
+                ProxyKind::Housing { low, high, .. } => {
+                    let [x, _, z] = f.axes();
+                    let middle = f.to_parent_point(Vec3::new(
+                        0.5 * (high[0] - low[0]),
+                        0.5 * (high[1] - low[1]),
+                        0.0,
+                    ));
+                    let at = Frame::new(middle, z, x).unwrap_or(*f);
+                    slab(
+                        &at,
+                        0.5 * (low[0] + high[0]),
+                        0.5 * (low[1] + high[1]),
+                        -low[2],
+                        high[2],
+                    )
                 }
             };
             out.push(solid(&p.id, format!("proxy:{}", p.id), faces));

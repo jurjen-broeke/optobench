@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod coatings;
+pub mod cubes;
 pub mod curves;
 pub mod edit;
 pub mod fpbase;
@@ -17,6 +18,7 @@ pub mod merit;
 pub mod mesh;
 pub mod mounts;
 pub mod placements;
+pub mod plates;
 pub mod refractiveindex;
 pub mod resolved;
 pub mod scene_file;

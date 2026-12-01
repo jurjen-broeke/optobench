@@ -109,6 +109,62 @@ pub(crate) fn range_warnings(scene: &optobench_scene::Scene, small: f64) -> Vec<
         .collect()
 }
 
+/// How far from its own angle a curve without an effective index may be met before
+/// `trace` warns (degrees).
+const CURVE_ANGLE_LIMIT: f64 = 5.0;
+
+/// Warnings about R/T curves: light outside their range, and light far from the angle
+/// they are for.
+fn curve_warnings(traced: &optobench_scene::SceneTrace) -> Vec<String> {
+    let nm = |um: f64| (um * 1e4).round() / 10.0;
+    let mut out = Vec::new();
+    for u in &traced.curves {
+        let curve = u
+            .curve
+            .as_ref()
+            .map_or("its curve".to_owned(), |c| format!("curve `{c}`"));
+        if let Some((low, high)) = u.outside {
+            let light = if nm(high) - nm(low) < 0.05 {
+                format!("{} nm", nm(low))
+            } else {
+                format!("{} to {} nm", nm(low), nm(high))
+            };
+            out.push(format!(
+                "`{}`: light at {light} ({:.4e} W) lies outside {curve} ({} to {} nm) and was stopped there (`outside_curves_w`)",
+                u.id,
+                u.outside_power,
+                nm(u.range.0),
+                nm(u.range.1),
+            ));
+        }
+        if let (Some(off), Some(angle)) = (u.off_angle(), u.angle) {
+            if off.to_degrees() > CURVE_ANGLE_LIMIT + 1e-9 {
+                out.push(format!(
+                    "`{}`: light meets {curve} up to {:.1}° from the {:.1}° it is for; import it with an effective index to move it with the angle",
+                    u.id,
+                    off.to_degrees(),
+                    angle.to_degrees(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// What the design did not give and was assumed, per element.
+fn assumed(scene: &optobench_scene::Scene) -> Vec<Value> {
+    scene
+        .elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            optobench_scene::ElementKind::Plate { assumed, .. } if !assumed.is_empty() => {
+                Some(json!({ "id": e.id, "values": assumed }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) fn dofs_json(scene: &optobench_scene::Scene) -> Value {
     json!(
         scene
@@ -406,7 +462,10 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
         "clipping": clipping,
         "parts": crate::parts::matches_json(&parts),
         "dofs": dofs_json(&scene),
-        "warnings": range_warnings(&scene, small),
+        "warnings": range_warnings(&scene, small)
+            .into_iter()
+            .chain(curve_warnings(&traced))
+            .collect::<Vec<_>>(),
         "embedded": crate::embed::compare(&source, data.as_deref())?,
         "layers": traced.layers.iter().map(|l| json!({
             "sample": l.sample,
@@ -423,6 +482,14 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
             "clear_aperture_used": f.clear_aperture_used,
         })).collect::<Vec<_>>(),
     });
+    // Only where there is any.
+    if ledger.outside_curves > 0.0 {
+        result["ledger"]["outside_curves_w"] = json!(ledger.outside_curves);
+    }
+    let assumed = assumed(&scene);
+    if !assumed.is_empty() {
+        result["assumed"] = json!(assumed);
+    }
     // On a table layout: where alignment irises go on the bench.
     if let Some(irises) = crate::irises::alignment(&source, &scene, &built, &traced) {
         result["alignment_irises"] = irises;
@@ -469,6 +536,7 @@ fn ray_paths(traced: &optobench_scene::SceneTrace, n: usize) -> Value {
                     End::Clipped { .. } => "clipped",
                     End::Escaped => "escaped",
                     End::Stopped => "stopped",
+                    End::OutsideCurve { .. } => "outside_curve",
                     End::MaterialUndefined { .. } => "material_undefined",
                 };
                 json!({
@@ -563,13 +631,21 @@ pub(crate) fn view(parameters: &Parameters) -> Result<Value, CommandError> {
                     let role = match e.kind {
                         ElementKind::Lens { .. } => "lens",
                         ElementKind::Mirror { .. } => "mirror",
+                        ElementKind::Plate { splits: false, .. } => "filter",
+                        ElementKind::Plate { splits: true, .. } => "beamsplitter",
                         ElementKind::Objective { .. } => "objective",
                         ElementKind::IdealLens { .. } => "lens",
                         ElementKind::Sample { .. } => "sample",
                     };
                     ("element", e.id.clone(), None, role)
                 }
-                Owner::Proxy(i) => ("proxy", scene.proxies[i].id.clone(), None, "absorber"),
+                Owner::Proxy(i) => {
+                    let role = match scene.proxies[i].kind {
+                        optobench_scene::ProxyKind::Housing { .. } => "housing",
+                        _ => "absorber",
+                    };
+                    ("proxy", scene.proxies[i].id.clone(), None, role)
+                }
                 Owner::Detector(i) => ("detector", scene.detectors[i].id.clone(), None, "detector"),
                 Owner::Solid(i) => {
                     let s = &scene.solids[i];

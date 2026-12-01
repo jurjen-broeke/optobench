@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cube_set;
 mod curve_properties;
 mod edit;
 mod embed;
@@ -255,6 +256,14 @@ const STANDARD: &[Command] = &[
         effect: Effect::Read,
         summary: "what a filter's curve is worth: its kind, bands, edges, blocking and reflectance, over a stated range",
         handler: curve_properties::curve_properties,
+    },
+    Command {
+        id: "cube-set",
+        label: "Cube from a Filter Set",
+        icon: "curve",
+        effect: Effect::Read,
+        summary: "which curves of an imported filter set are a cube's exciter, beamsplitter and emitter",
+        handler: cube_set::cube_set,
     },
     Command {
         id: "embed",

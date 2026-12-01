@@ -111,6 +111,8 @@ pub enum Request {
 pub fn role_colour(role: &str) -> Color32 {
     match role {
         "lens" => Color32::from_rgb(110, 200, 235),
+        "filter" => Color32::from_rgb(150, 205, 150),
+        "beamsplitter" => Color32::from_rgb(200, 170, 225),
         "mirror" => Color32::from_rgb(214, 220, 230),
         "detector" => Color32::from_rgb(236, 200, 80),
         "sample" => Color32::from_rgb(110, 160, 220),

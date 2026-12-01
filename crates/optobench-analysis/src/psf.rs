@@ -448,7 +448,12 @@ pub fn psf(
             ) else {
                 return Err("a source axis of zero length".into());
             };
-            let record = built.system.trace(ray);
+            let record = built.system.trace_reaching(ray, |r| {
+                matches!(r.end, End::Detected { detector: d, .. } if d == detector)
+                    && r.faces
+                        .iter()
+                        .any(|&f| matches!(built.system.faces[f].role, Role::Objective { .. }))
+            });
             let End::Detected { detector: d, .. } = record.end else {
                 continue;
             };

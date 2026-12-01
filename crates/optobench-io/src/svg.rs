@@ -121,6 +121,26 @@ fn outline(built: &Built, face: usize, view: View) -> Vec<Vec<Vec3>> {
                     half_size,
                     hole_radius,
                 } => (half_size, half_size, hole_radius),
+                Region::Wall { x, y, hole_radius } => {
+                    let mut lines = Vec::new();
+                    for ((low, high), axis) in [(x, Vec3::X), (y, Vec3::Y)] {
+                        if shown(axis) {
+                            let h = hole_radius;
+                            let parts = if h > 0.0 {
+                                vec![(low, -h), (h, high)]
+                            } else {
+                                vec![(low, high)]
+                            };
+                            lines.extend(
+                                parts
+                                    .into_iter()
+                                    .filter(|(a, b)| b > a)
+                                    .map(|(a, b)| vec![to_scene(axis * a), to_scene(axis * b)]),
+                            );
+                        }
+                    }
+                    return lines;
+                }
             };
             let mut lines = Vec::new();
             for (extent, axis) in [(along_x, Vec3::X), (along_y, Vec3::Y)] {

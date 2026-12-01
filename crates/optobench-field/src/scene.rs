@@ -326,6 +326,14 @@ fn events(
     for p in &scene.proxies {
         let (s, centre, parallel) = place(&p.frame);
         match p.kind {
+            ProxyKind::Housing { .. } => {
+                if s > 1e-9 && s < end - 1e-9 {
+                    return Err(format!(
+                        "`{}` (a cube's housing) lies between the field's start and its target; start the field after it or end it before",
+                        p.id
+                    ));
+                }
+            }
             ProxyKind::Plate {
                 hole_diameter,
                 size,
@@ -489,11 +497,9 @@ pub fn run(scene: &Scene, request: &Request) -> Result<Outcome, String> {
             let built = scene.build().map_err(|e| e.to_string())?;
             let mut samples = Vec::new();
             for (cell, ray) in launch(scene, request.source, request.samples)? {
-                let record = built.system.trace(ray);
-                let End::Detected { detector: hit, .. } = record.end else {
-                    continue;
-                };
-                if hit != d || record.generation > 0 {
+                let reaches = |r: &optobench_trace::nonsequential::RayRecord| matches!(r.end, End::Detected { detector, .. } if detector == d);
+                let record = built.system.trace_reaching(ray, reaches);
+                if !reaches(&record) {
                     continue;
                 }
                 let point = frame.to_local_point(record.ray.position);
@@ -645,8 +651,14 @@ pub fn run(scene: &Scene, request: &Request) -> Result<Outcome, String> {
                 continue;
             };
             ray.optical_path = sample.path;
-            let record = built.system.trace(ray);
-            if let End::Detected { detector, .. } = record.end {
+            // Every main path: both branches at beamsplitters.
+            for record in built.system.trace_tree(ray) {
+                let End::Detected { detector, .. } = record.end else {
+                    continue;
+                };
+                if record.generation > 0 {
+                    continue;
+                }
                 let local = scene.detectors[detector]
                     .frame
                     .to_local_point(record.ray.position);

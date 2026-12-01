@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use optobench_math::{Transform, Vec3};
 use optobench_surfaces::{Plane, Sphere};
-use optobench_trace::nonsequential::{End, Face, NonSequentialSystem, Region, Role, Shape};
+use optobench_trace::nonsequential::{Clear, End, Face, NonSequentialSystem, Region, Role, Shape};
 use optobench_trace::{Coating, Ray, SequentialSurface, SequentialSystem};
 
 const WAVELENGTH: f64 = 0.55;
@@ -51,7 +51,8 @@ fn balanced(ledger: &optobench_trace::nonsequential::Ledger) -> bool {
 
 const REFRACT: Role = Role::Refract {
     coating: Coating::Uncoated,
-    clear_radius: None,
+    clear: None,
+    splits: false,
 };
 
 #[test]
@@ -226,7 +227,8 @@ fn plate_with_hole_and_lens_edge_clip() {
             region: Region::Disk { radius: 10.0 },
             role: Role::Refract {
                 coating: Coating::Ideal,
-                clear_radius: Some(6.0),
+                clear: Some(Clear::Round { radius: 6.0 }),
+                splits: false,
             },
             negative_medium: AIR,
             positive_medium: glass,
@@ -412,7 +414,8 @@ fn dichroic_curve_splits_a_beam_at_45_degrees() {
     let curve = CoatingCurve::new(vec![(0.6, 0.9, 0.1), (0.7, 0.9, 0.1)]).expect("valid");
     let dichroic = Role::Refract {
         coating: Coating::Curve(Arc::new(curve)),
-        clear_radius: None,
+        clear: None,
+        splits: false,
     };
     let mut system = NonSequentialSystem::new(1.0.into());
     let glass = system.add_medium(1.5.into());
@@ -452,7 +455,8 @@ fn dichroic_curve_splits_a_beam_at_45_degrees() {
             -3.0,
             Role::Refract {
                 coating: Coating::Ideal,
-                clear_radius: None,
+                clear: None,
+                splits: false,
             },
             AIR,
             glass,

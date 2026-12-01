@@ -158,6 +158,9 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
                 .get(key)
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
         };
+        if let Some(angle) = number("angle_of_incidence_deg") {
+            curve = curve.for_angle(angle.to_radians());
+        }
         if table.contains_key("effective_index") {
             let shift = number("effective_index")
                 .zip(number("angle_of_incidence_deg"))

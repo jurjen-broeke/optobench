@@ -234,7 +234,7 @@ pub(crate) fn expand(root: &mut Table, library: &Library) -> Result<(), FileErro
                         mount["source"].clone(),
                     ),
                     None => match library.get(name) {
-                        Some(part) if part.part_type.is_optic() => {
+                        Some(part) if part.part_type != optobench_library::PartType::Mount => {
                             return Err(error(format!(
                                 "{context}: `{}` in the parts library is a {}, not a mount",
                                 part.key(),

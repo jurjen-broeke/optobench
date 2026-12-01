@@ -54,6 +54,9 @@ pub const COINCIDENT: f64 = 1e-6;
 /// Default limit on interactions per ray.
 pub const DEFAULT_INTERACTION_LIMIT: usize = 1000;
 
+/// The most paths [`NonSequentialSystem::trace_reaching`] tries per ray.
+pub const MAXIMUM_BRANCHES: usize = 64;
+
 /// Rays per thread below which tracing uses fewer threads.
 #[cfg(not(target_arch = "wasm32"))]
 const MIN_RAYS_PER_THREAD: usize = 32;
@@ -108,6 +111,16 @@ pub enum Region {
         /// Radius of the hole (mm).
         hole_radius: f64,
     },
+    /// A rectangular wall, not centred, with a round hole at the local origin (none with
+    /// radius 0): x and y within their ranges and r > hole_radius.
+    Wall {
+        /// Least and greatest x (mm).
+        x: (f64, f64),
+        /// Least and greatest y (mm).
+        y: (f64, f64),
+        /// Radius of the hole (mm), 0 for none.
+        hole_radius: f64,
+    },
 }
 
 impl Region {
@@ -125,6 +138,46 @@ impl Region {
                 half_size,
                 hole_radius,
             } => x.abs() <= half_size && y.abs() <= half_size && r > hole_radius,
+            Region::Wall {
+                x: (x0, x1),
+                y: (y0, y1),
+                hole_radius,
+            } => {
+                (x0..=x1).contains(&x)
+                    && (y0..=y1).contains(&y)
+                    && (hole_radius <= 0.0 || r > hole_radius)
+            }
+        }
+    }
+}
+
+/// The part of a refracting face that is clear, about its local origin; light outside it
+/// is clipped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Clear {
+    /// Round.
+    Round {
+        /// Radius (mm).
+        radius: f64,
+    },
+    /// An ellipse along the local axes, as of a plate used at 45°.
+    Ellipse {
+        /// Half the width along local x (mm).
+        half_width: f64,
+        /// Half the height along local y (mm).
+        half_height: f64,
+    },
+}
+
+impl Clear {
+    /// Whether local point (x, y) is in it.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        match *self {
+            Clear::Round { radius } => x.hypot(y) <= radius,
+            Clear::Ellipse {
+                half_width,
+                half_height,
+            } => (x / half_width).hypot(y / half_height) <= 1.0,
         }
     }
 }
@@ -132,13 +185,16 @@ impl Region {
 /// What a face does to a ray.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Role {
-    /// Refraction between the face's two media. Hits beyond `clear_radius` (if given)
-    /// are clipped at the element's edge instead.
+    /// Refraction between the face's two media. Hits outside `clear` (if given) are
+    /// clipped at the element's edge instead.
     Refract {
         /// The coating.
         coating: Coating,
-        /// Radius of the clear aperture (mm), or `None` if all of the region is clear.
-        clear_radius: Option<f64>,
+        /// The clear aperture, or `None` if all of the region is clear.
+        clear: Option<Clear>,
+        /// Whether it is a beamsplitter's face: what it reflects is a main path like what
+        /// it transmits, and keeps its generation; elsewhere a reflection is a ghost.
+        splits: bool,
     },
     /// An ideal mirror on both sides. Hits beyond `clear_radius` are clipped.
     Mirror {
@@ -333,6 +389,9 @@ impl Face {
                         half_height,
                     } => (half_width, half_height),
                     Region::SquareWithHole { half_size, .. } => (half_size, half_size),
+                    Region::Wall { x, y, .. } => {
+                        (x.0.abs().max(x.1.abs()), y.0.abs().max(y.1.abs()))
+                    }
                 };
                 let reach = half_x.hypot(half_y);
                 let (low, high) = (0..=32)
@@ -360,6 +419,8 @@ pub struct Branch {
     ray: Ray,
     medium: usize,
     generation: usize,
+    /// The ray the source launched, for a ray split off it.
+    parent: Option<Ray>,
     /// Faces to ignore within [`COINCIDENT`] of the start (just handled).
     skip: Vec<usize>,
 }
@@ -370,6 +431,7 @@ impl Branch {
             ray,
             medium,
             generation: 0,
+            parent: None,
             skip: Vec::new(),
         }
     }
@@ -394,6 +456,11 @@ pub enum End {
     Escaped,
     /// Reached the interaction limit.
     Stopped,
+    /// Its wavelength lies outside the R/T curve of the face it met.
+    OutsideCurve {
+        /// The face.
+        face: usize,
+    },
     /// A medium could not be evaluated at the ray's wavelength.
     MaterialUndefined {
         /// Index into the system's media.
@@ -449,8 +516,17 @@ pub struct RayRecord {
     pub face_losses: Vec<(usize, f64)>,
     /// At each soft rim crossed (`Role::SoftEdge`): (face, power clipped there) (W).
     pub edge_losses: Vec<(usize, f64)>,
-    /// 0 for a launched ray, 1 for a ray split off a launched ray, and so on.
+    /// At each face with an R/T curve: (face, n sin θ of the light there, the sine of its
+    /// angle of incidence in air).
+    pub curve_incidences: Vec<(usize, f64)>,
+    /// 0 for a main path: a launched ray, and both branches at a beamsplitter; 1 for a ray
+    /// reflected off a main path at any other face, and so on.
     pub generation: usize,
+    /// Whether it was split off another ray: its record starts where it was split, its
+    /// power came from the other's, and what a source launched is [`Self::origin`].
+    pub child: bool,
+    /// The ray the source launched: `launched`, or for a child the one it came from.
+    pub origin: Ray,
 }
 
 /// In [`RayRecord::media`]: the step through an ideal objective, no medium.
@@ -486,6 +562,8 @@ pub struct Ledger {
     pub escaped: f64,
     /// Still carried by rays that reached the interaction limit or an undefined medium.
     pub stopped: f64,
+    /// Carried by rays whose wavelength lies outside the R/T curve of a face they met.
+    pub outside_curves: f64,
     /// Reflected below the splitting cutoff, so not followed.
     pub below_cutoff: f64,
 }
@@ -501,12 +579,13 @@ impl Ledger {
                 + self.reflected
                 + self.escaped
                 + self.stopped
+                + self.outside_curves
                 + self.below_cutoff)
     }
 
     fn add(&mut self, record: &RayRecord) {
         // A child's power came from its parent's split, not from a source.
-        if record.generation == 0 {
+        if !record.child {
             self.launched += record.launched.power;
         }
         self.absorbed += record.absorbed_power;
@@ -519,6 +598,7 @@ impl Ledger {
             End::Detected { .. } => self.detected += remaining,
             End::Clipped { .. } => self.clipped += remaining,
             End::Escaped => self.escaped += remaining,
+            End::OutsideCurve { .. } => self.outside_curves += remaining,
             End::Stopped | End::MaterialUndefined { .. } => self.stopped += remaining,
         }
     }
@@ -540,6 +620,9 @@ pub struct NonSequentialSystem {
     /// `None` (the default) follows only the transmitted part and books the reflection as
     /// reflected.
     pub split_cutoff: Option<f64>,
+    /// At a beamsplitter's face without splitting (`split_cutoff` `None`): reflected power
+    /// of at least this many watts is followed all the same, as a main path.
+    pub branch_cutoff: f64,
     /// Threads to trace rays on: 0 (the default) uses every core the platform reports, 1
     /// traces on the calling thread. Rays are independent, so the records and ledger are
     /// the same, bit for bit, whatever the count; on wasm32 rays are always traced on the
@@ -558,6 +641,7 @@ impl NonSequentialSystem {
             start_medium: 0,
             interaction_limit: DEFAULT_INTERACTION_LIMIT,
             split_cutoff: None,
+            branch_cutoff: 1e-12,
             threads: 0,
             index: None,
         }
@@ -654,7 +738,40 @@ impl NonSequentialSystem {
     /// [`NonSequentialSystem::trace_tree`]).
     pub fn trace(&self, launched: Ray) -> RayRecord {
         let mut children = Vec::new();
-        self.trace_branch(Branch::root(launched, self.start_medium), &mut children)
+        let branch = Branch::root(launched, self.start_medium);
+        self.trace_branch(branch, &mut children, &[]).0
+    }
+
+    /// Traces one ray along the main path that ends where `wanted` says, its whole way from
+    /// the launch in one record. Without a beamsplitter this is [`Self::trace`]. With them,
+    /// each may be passed or reflected off; of the paths `wanted` accepts the one with the
+    /// most power is given, and where there is none the one transmitted at every
+    /// beamsplitter. What leaves the path at a beamsplitter is in `reflected_power`. At
+    /// most [`MAXIMUM_BRANCHES`] paths are tried, those meeting fewer beamsplitters first.
+    pub fn trace_reaching(&self, launched: Ray, wanted: impl Fn(&RayRecord) -> bool) -> RayRecord {
+        let mut routes: std::collections::VecDeque<Vec<bool>> = [Vec::new()].into();
+        let mut first: Option<RayRecord> = None;
+        let mut best: Option<RayRecord> = None;
+        let mut tried = 0;
+        while let Some(route) = routes.pop_front() {
+            tried += 1;
+            let branch = Branch::root(launched, self.start_medium);
+            let (record, met) = self.trace_branch(branch, &mut Vec::new(), &route);
+            // Every beamsplitter past the route's end was passed; reflect at each in turn.
+            for k in route.len()..met {
+                if tried + routes.len() < MAXIMUM_BRANCHES {
+                    let mut next = route.clone();
+                    next.resize(k, false);
+                    next.push(true);
+                    routes.push_back(next);
+                }
+            }
+            if wanted(&record) && best.as_ref().is_none_or(|b| record.ray.power > b.ray.power) {
+                best = Some(record.clone());
+            }
+            first.get_or_insert(record);
+        }
+        best.or(first).unwrap_or_else(|| self.trace(launched))
     }
 
     /// Traces one ray and every ray split off it: the launched ray's record first.
@@ -662,8 +779,29 @@ impl NonSequentialSystem {
         self.trace_tree_from(launched, self.start_medium)
     }
 
-    fn trace_branch(&self, branch: Branch, children: &mut Vec<Branch>) -> RayRecord {
+    /// Traces a branch. `route` is what it does at the beamsplitter faces it meets, in
+    /// order (`true`: it is reflected, and the transmitted part is not followed); past its
+    /// end it is transmitted, the reflection a child. Returns how many it met as well.
+    fn trace_branch(
+        &self,
+        branch: Branch,
+        children: &mut Vec<Branch>,
+        route: &[bool],
+    ) -> (RayRecord, usize) {
+        let mut met = 0;
+        let record = self.follow(branch, children, route, &mut met);
+        (record, met)
+    }
+
+    fn follow(
+        &self,
+        branch: Branch,
+        children: &mut Vec<Branch>,
+        route: &[bool],
+        met: &mut usize,
+    ) -> RayRecord {
         let launched = branch.ray;
+        let origin = branch.parent.unwrap_or(launched);
         let mut record = RayRecord {
             launched,
             ray: launched,
@@ -682,7 +820,10 @@ impl NonSequentialSystem {
             media: Vec::new(),
             face_losses: Vec::new(),
             edge_losses: Vec::new(),
+            curve_incidences: Vec::new(),
             generation: branch.generation,
+            child: branch.parent.is_some(),
+            origin,
         };
         let mut medium = branch.medium;
         let mut skip: Vec<usize> = branch.skip;
@@ -907,9 +1048,10 @@ impl NonSequentialSystem {
                 }
                 Role::Refract {
                     coating,
-                    clear_radius,
+                    clear,
+                    splits,
                 } => {
-                    if outside_clear(*clear_radius) {
+                    if clear.is_some_and(|c| !c.contains(hit.point.x, hit.point.y)) {
                         record.end = End::Clipped { face: face_index };
                         return record;
                     }
@@ -956,16 +1098,41 @@ impl NonSequentialSystem {
                             let response = match coating.response(&incidence) {
                                 Ok(r) => r,
                                 Err(error) => {
-                                    record.end = End::MaterialUndefined { medium: to, error };
+                                    record.end = match coating {
+                                        Coating::Curve(_) => End::OutsideCurve { face: face_index },
+                                        _ => End::MaterialUndefined { medium: to, error },
+                                    };
                                     return record;
                                 }
                             };
+                            if matches!(coating, Coating::Curve(_)) {
+                                let c = incidence.cos_incidence;
+                                let invariant = n1 * (1.0 - c * c).max(0.0).sqrt();
+                                record.curve_incidences.push((face_index, invariant));
+                            }
+                            if *splits {
+                                *met += 1;
+                                if route.get(*met - 1) == Some(&true) {
+                                    // This path is the reflected one.
+                                    record.face_losses.push((
+                                        face_index,
+                                        ray.power * (1.0 - response.reflectance),
+                                    ));
+                                    record.absorbed_power += ray.power * response.absorptance();
+                                    record.reflected_power += ray.power * response.transmittance;
+                                    ray.power *= response.reflectance;
+                                    ray.direction = reflect(ray.direction, normal);
+                                    medium = from;
+                                    continue;
+                                }
+                            }
                             let reflected = ray.power * response.reflectance;
                             record
                                 .face_losses
                                 .push((face_index, ray.power * (1.0 - response.transmittance)));
                             record.absorbed_power += ray.power * response.absorptance();
-                            match self.split_cutoff {
+                            let cutoff = self.split_cutoff.or(splits.then_some(self.branch_cutoff));
+                            match cutoff {
                                 Some(cutoff) if reflected > 0.0 && reflected >= cutoff => {
                                     // The reflected part goes on as a child ray, back into
                                     // the medium it came from.
@@ -976,7 +1143,8 @@ impl NonSequentialSystem {
                                             ..*ray
                                         },
                                         medium: from,
-                                        generation: branch.generation + 1,
+                                        generation: branch.generation + usize::from(!splits),
+                                        parent: Some(origin),
                                         skip: skip.clone(),
                                     });
                                     record.split_power += reflected;
@@ -1029,7 +1197,7 @@ impl NonSequentialSystem {
         let mut pending = vec![Branch::root(ray, medium)];
         let mut tree = Vec::new();
         while let Some(branch) = pending.pop() {
-            tree.push(self.trace_branch(branch, &mut pending));
+            tree.push(self.trace_branch(branch, &mut pending, &[]).0);
         }
         tree
     }

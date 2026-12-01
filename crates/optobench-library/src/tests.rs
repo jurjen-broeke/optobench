@@ -69,6 +69,7 @@ fn part(surfaces: &[f64], thickness: &[f64], diameter: f64) -> Part {
         coatings: vec![],
         products: vec!["pc-lens".into()],
         adjusters: Vec::new(),
+        cube: None,
     }
 }
 
@@ -313,6 +314,7 @@ fn mounts_hold_adjusters_and_no_optics() {
             ),
             slide("z", Reach::Travel(12.7)),
         ],
+        cube: None,
         ..part(&[], &[], 1.0)
     };
     assert_eq!(mount.check(), Ok(()));

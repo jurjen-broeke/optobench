@@ -238,6 +238,7 @@ fn library_part_coatings_land_on_their_own_faces() {
         coatings: vec![CoatingSpec::Curve("c".into()), CoatingSpec::Ideal],
         products: vec!["pc-lens".into()],
         adjusters: Vec::new(),
+        cube: None,
     };
     let library = Library::new(vec![part]).expect("one part");
     let materials = |name: &str| Err(format!("no material `{name}`"));

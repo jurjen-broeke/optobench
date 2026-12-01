@@ -44,7 +44,7 @@ impl Drafts {
 /// The choices for keys that take one of a few words.
 fn choices(table: &str, key: &str) -> Option<&'static [&'static str]> {
     match (table, key) {
-        ("element", "kind") => Some(&["lens", "mirror", "filter"]),
+        ("element", "kind") => Some(&["lens", "mirror", "filter", "beamsplitter"]),
         ("source", "kind") => Some(&["collimated", "point", "gaussian"]),
         ("merit", "kind") => Some(&[
             "focus",
@@ -136,6 +136,11 @@ fn field(
     context: &Context,
 ) -> Option<Value> {
     if let (Some(options), Some(current)) = (choices(table, key), value.as_str()) {
+        // A sidecar's bodies are lenses, filters and mirrors.
+        let options = match options {
+            [first @ .., "beamsplitter"] if context.sidecar => first,
+            all => all,
+        };
         let mut chosen = None;
         egui::ComboBox::from_id_salt(path)
             .selected_text(current)
@@ -491,6 +496,79 @@ pub fn facing(from: V3, at: V3) -> Option<V3> {
     let d: V3 = std::array::from_fn(|k| at[k] - from[k]);
     let largest = d.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
     (largest > 1e-9).then(|| d.map(|x| ((x / largest) * 1e9).round() / 1e9 + 0.0))
+}
+
+/// A layout's element turned into another kind: its kind set, the keys of the old kind
+/// taken out and what the new one cannot do without put in, so the design still reads. A
+/// filter starts as one that passes everything (give it a `curve`), a beamsplitter as a
+/// half-reflecting one.
+pub fn element_kind(target: &Value, entry: &Value, kind: &str) -> Vec<Value> {
+    if entry["kind"] == kind {
+        return Vec::new();
+    }
+    let op = |op: &str, key: &str, value: Option<Value>| {
+        let mut o = target.clone();
+        o["op"] = json!(op);
+        o["key"] = json!(key);
+        if let Some(v) = value {
+            o["value"] = v;
+        }
+        o
+    };
+    let planar = entry["at"].is_number();
+    let plate = |k: &str| matches!(k, "filter" | "beamsplitter");
+    // A filter and a beamsplitter take the same part or curve.
+    let alike = plate(kind) && entry["kind"].as_str().is_some_and(plate);
+    let mut keep = vec![
+        "id", "kind", "at", "hole", "height", "axis", "dof", "group", "mount",
+    ];
+    if alike {
+        keep.extend([
+            "library", "reversed", "curve", "coating", "coatings", "material",
+        ]);
+    }
+    if planar && matches!(kind, "mirror" | "beamsplitter") {
+        keep.push("fold");
+    }
+    let mut ops = vec![op("set", "kind", Some(json!(kind)))];
+    for key in entry.as_object().into_iter().flat_map(|m| m.keys()) {
+        if !keep.contains(&key.as_str()) {
+            ops.push(op("unset", key, None));
+        }
+    }
+    let responds = alike
+        && ["library", "curve", "coating", "coatings"]
+            .iter()
+            .any(|k| !entry[*k].is_null());
+    let mut set = |key: &str, value: Value| ops.push(op("set", key, Some(value)));
+    match kind {
+        "lens" => {
+            set("surfaces", json!([{ "radius": 50.0 }, { "radius": -50.0 }]));
+            set("thickness", json!([4.0]));
+            set("material", json!([1.5]));
+            set("diameter", json!(25.4));
+            set("clear_aperture", json!(22.9));
+        }
+        "mirror" => {
+            set("diameter", json!(25.4));
+            set("clear_aperture", json!(22.9));
+        }
+        "filter" => {
+            if !responds {
+                set("coating", json!("ideal"));
+            }
+        }
+        "beamsplitter" => {
+            if !responds {
+                set("reflectance", json!(0.5));
+            }
+            if planar && entry["fold"].is_null() {
+                set("reflects", json!(90.0));
+            }
+        }
+        _ => return Vec::new(),
+    }
+    ops
 }
 
 /// A proxy turned into another kind: its kind set and the keys of the old kind replaced
@@ -910,6 +988,16 @@ pub fn entry(
                 ui.label(RichText::new(&key).color(DARK.text_dim));
                 let path = format!("{base}/{key}");
                 if let Some(value) = field(ui, drafts, &path, table, &key, &entry[&key], context) {
+                    if table == "element" && key == "kind" && !context.sidecar {
+                        operations.extend(element_kind(
+                            &target,
+                            entry,
+                            value.as_str().unwrap_or(""),
+                        ));
+                        ui.label("");
+                        ui.end_row();
+                        continue;
+                    }
                     if table == "proxy" && key == "kind" {
                         operations.extend(proxy_kind(&target, entry, value.as_str().unwrap_or("")));
                         ui.label("");
@@ -2651,6 +2739,58 @@ mod tests {
         );
         assert_eq!(facing([0.0; 3], [-30.0, 30.0, 0.0]), Some([-1.0, 1.0, 0.0]));
         assert_eq!(facing([1.0; 3], [1.0; 3]), None);
+    }
+
+    #[test]
+    fn elements_turned_into_another_kind_still_trace() {
+        // Every kind into every other, in both layouts, through the file and the trace.
+        let table = "[table]\npitch = 25.0\n[[source]]\nid = \"S\"\nkind = \"collimated\"\nwavelength_um = 0.55\npower_w = 1.0\ndiameter = 2.0\nhole = [0, 0]\nheight = 75.0\naxis = [1, 0, 0]\n[[element]]\nid = \"E\"\nhole = [4, 0]\nheight = 75.0\naxis = [1, 0, 0]\n";
+        let planar = "[[source]]\nid = \"S\"\nkind = \"collimated\"\nwavelength_um = 0.55\npower_w = 1.0\ndiameter = 2.0\nat = 0\n[[element]]\nid = \"E\"\nat = 100\n";
+        let kinds = [
+            (
+                "lens",
+                "surfaces = [ { radius = 50 }, { radius = -50 } ]\nthickness = [4]\nmaterial = [1.5]\ndiameter = 25\nclear_aperture = 22\n",
+            ),
+            ("mirror", "diameter = 25\nclear_aperture = 22\n"),
+            ("filter", "coating = \"uncoated\"\ndiameter = 30\n"),
+            ("beamsplitter", "reflectance = 0.2\n"),
+        ];
+        let target = json!({ "table": "element", "id": "E" });
+        for (layout, head) in [("table", table), ("planar", planar)] {
+            for (from, body) in kinds {
+                let more = if layout == "planar" && from == "beamsplitter" {
+                    "reflects = 60\n"
+                } else {
+                    ""
+                };
+                let text = format!(
+                    "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"{layout}\"\n{head}kind = \"{from}\"\n{body}{more}"
+                );
+                // The entry as the window has it: its keys (values do not matter here).
+                let mut entry = json!({ "id": "E", "kind": from });
+                let own = text.split("[[element]]").nth(1).expect("there");
+                for line in own.lines() {
+                    if let Some((key, value)) = line.split_once(" = ") {
+                        entry[key] = match value.parse::<f64>() {
+                            Ok(n) => json!(n),
+                            Err(_) => json!(value.trim_matches('"')),
+                        };
+                    }
+                }
+                for (to, _) in kinds {
+                    let ops = element_kind(&target, &entry, to);
+                    let edited = optobench_io::edit::edit(&text, &ops).expect("edited");
+                    let scene = optobench_io::scene_file::parse(&edited, &|name| {
+                        assert_eq!(name, "fused-silica");
+                        Ok(optobench_materials::Medium::new(
+                            optobench_materials::bundled::fused_silica(),
+                        ))
+                    })
+                    .unwrap_or_else(|e| panic!("{from} to {to}: {e}\n{edited}"));
+                    assert!(scene.trace().is_ok(), "{from} to {to}");
+                }
+            }
+        }
     }
 
     #[test]

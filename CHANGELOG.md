@@ -3,6 +3,25 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.11.0 (2026-12-01)
+
+- M21b, filters and beamsplitters as elements (`kind = "filter"`, `"beamsplitter"`): flat
+  plates from a curve, a library part or, for a beamsplitter, a constant reflectance, round
+  or rectangular, with a round or elliptical clear aperture. What a design does not give is
+  a default and listed (`assumed` in `trace`). A beamsplitter's reflected light is a main
+  path like the transmitted (`direct_power_w`, spots, footprints, the optimiser), and PSF,
+  Gaussian beams, pulses and fields follow the branch that reaches their detector.
+- `[[cube]]` in table layouts: an exciter, a beamsplitter at 45° and an emitter placed and
+  moved as one, with a housing that clips (a new library part, `type = "cube"`, or its sizes
+  in the design) and an optionally tilted emission seat. `cube-set` finds which curves of
+  an imported filter set go where.
+- `trace` warns about light outside an R/T curve's range, now booked as `outside_curves_w`
+  (it was in `stopped_w`), and about a curve without an effective index met more than 5°
+  from the angle it is for. Coatings may be constant (`{ reflectance = 0.5 }`).
+- In Properties, changing an element's kind to filter, beamsplitter, lens or mirror leaves a
+  design that reads (`filter` was offered and then refused). No file-format change: older
+  versions refuse the new kinds and tables.
+
 ## 0.10.0 (2026-12-01)
 
 - M21a, filters' curves measured: `curve-properties` gives a curve's class (bandpass with
