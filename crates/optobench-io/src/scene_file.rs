@@ -110,6 +110,11 @@
 //!                                   #   perfusion_per_s = 8.5e-3, blood_density_kg_per_m3 = 1060,
 //!                                   #   blood_heat_capacity_j_per_kg_k = 3600, source = "…" }
 //!                                   # (perfusion and the blood's values optional)
+//! diffuse_reflectance = { value = 0.2, layer = 2, source = "…" }
+//!                                   # optional, for `leak`: the share of the light entering
+//!                                   # that layer that comes back out of its first face,
+//!                                   # spread as from a Lambertian surface (a number or
+//!                                   # [[wavelength_um, value], …])
 //! thermal_boundaries = { top = "fixed", bottom = "fixed", side = "insulated" }
 //!                                   # optional, each "fixed" (default), "insulated" or a
 //!                                   # heat transfer coefficient (W m⁻² K⁻¹)
@@ -198,7 +203,11 @@
 //! pixels = [256, 256]
 //! quantum_efficiency = { value = [[0.45, 0.25], [0.55, 0.40]], source = "…" }
 //!                                   # optional: a number or [[wavelength_um, value], …]
-//!                                   # from 0 to 1, and where it comes from
+//!                                   # from 0 to 1, and where it comes from; or
+//!                                   # { curve = "<name>" }, an imported response
+//!                                   # (`import-curve`, kind detector)
+//! passive = true                    # optional, default false: records what crosses it, each
+//!                                   # way apart, and stops nothing
 //!
 //! [[detector]]
 //! id = "back"                       # at the laser, facing along its beam: what comes back
@@ -836,7 +845,8 @@ fn source_table(
                 )));
             }
             let name = inner.text("curve")?;
-            let points = spectra(name).map_err(|e| error(format!("{context}: {e}")))?;
+            let points = spectra(name, crate::curves::Kind::Source)
+                .map_err(|e| error(format!("{context}: {e}")))?;
             (points, name.to_owned())
         }
         (None, Some(rows)) => {
@@ -1371,6 +1381,7 @@ pub(crate) const SAMPLE_KEYS: &[&str] = &[
     "diameter",
     "thermal_boundaries",
     "dof",
+    "diffuse_reflectance",
 ];
 
 /// An `objective` entry's optics (layouts and sidecars alike).
@@ -1486,6 +1497,7 @@ fn spectrum(layer: &Item, key: &str) -> Result<Option<Spectrum>, FileError> {
 /// alike): a number or a table over wavelength, every value from 0 to 1.
 pub(crate) fn quantum_efficiency(
     item: &Item,
+    spectra: &SpectrumLookup,
 ) -> Result<Option<optobench_scene::QuantumEfficiency>, FileError> {
     let Some(value) = item.table.get("quantum_efficiency") else {
         return Ok(None);
@@ -1494,11 +1506,30 @@ pub(crate) fn quantum_efficiency(
     let table = value
         .as_table()
         .ok_or_else(|| error(format!("{context}: write {{ value = …, source = \"…\" }}")))?;
-    check_keys(table, &["value", "source"], &context)?;
+    check_keys(table, &["value", "source", "curve"], &context)?;
     let inner = Item {
         table,
         context: context.clone(),
     };
+    if table.contains_key("curve") {
+        if table.len() > 1 {
+            return Err(error(format!(
+                "{context}: an imported response has its own values and source; `curve` alone"
+            )));
+        }
+        let name = inner.text("curve")?;
+        let points = spectra(name, crate::curves::Kind::Detector)
+            .map_err(|e| error(format!("{context}: {e}")))?;
+        if points.iter().any(|p| !(0.0..=1.0).contains(&p.1)) {
+            return Err(error(format!(
+                "{context}: `{name}` has values outside 0 to 1"
+            )));
+        }
+        return Ok(Some(optobench_scene::QuantumEfficiency {
+            curve: Spectrum::Table(points),
+            source: name.to_owned(),
+        }));
+    }
     let curve = spectrum(&inner, "value")?
         .ok_or_else(|| error(format!("{context}: `value` is required")))?;
     let values: Vec<f64> = match &curve {
@@ -1604,7 +1635,57 @@ pub(crate) fn sample_kind(item: &Item, lookup: &MaterialLookup) -> Result<Elemen
         above: material("above")?,
         below: material("below")?,
         diameter: item.optional_number("diameter", 50.0)?,
+        diffuse: diffuse(item)?,
     })
+}
+
+/// A sample's `diffuse_reflectance = { value = …, layer = …, source = "…" }`.
+fn diffuse(item: &Item) -> Result<Option<optobench_scene::DiffuseReflectance>, FileError> {
+    let Some(value) = item.table.get("diffuse_reflectance") else {
+        return Ok(None);
+    };
+    let context = format!("{} `diffuse_reflectance`", item.context);
+    let table = value.as_table().ok_or_else(|| {
+        error(format!(
+            "{context}: write {{ value = …, layer = …, source = \"…\" }}"
+        ))
+    })?;
+    check_keys(table, &["value", "layer", "source"], &context)?;
+    let inner = Item {
+        table,
+        context: context.clone(),
+    };
+    let reflectance = spectrum(&inner, "value")?
+        .ok_or_else(|| error(format!("{context}: `value` is required")))?;
+    let fits = match &reflectance {
+        Spectrum::Constant(v) => *v <= 1.0,
+        Spectrum::Table(rows) => rows.iter().all(|r| r.1 <= 1.0),
+    };
+    if !fits {
+        return Err(error(format!("{context}: values lie from 0 to 1")));
+    }
+    let layers = item.get("layers")?.as_array().map_or(0, Vec::len);
+    let layer = table
+        .get("layer")
+        .and_then(Value::as_integer)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=layers).contains(n))
+        .ok_or_else(|| {
+            error(format!(
+                "{context}: `layer` is the layer that scatters, from 1 to {layers}"
+            ))
+        })?;
+    let source = inner.text("source")?;
+    if source.trim().is_empty() {
+        return Err(error(format!(
+            "{context}: say where the value comes from (`source`)"
+        )));
+    }
+    Ok(Some(optobench_scene::DiffuseReflectance {
+        layer,
+        reflectance,
+        source: source.to_owned(),
+    }))
 }
 
 /// A sample's thermal description (layouts and sidecars alike): each layer's
@@ -1751,11 +1832,13 @@ pub fn parse(text: &str, lookup: &MaterialLookup) -> Result<Scene, FileError> {
     )
 }
 
-/// Looks up an imported source's spectrum by name: (wavelength µm, relative power per nm).
-pub type SpectrumLookup<'a> = dyn Fn(&str) -> Result<Vec<(f64, f64)>, String> + 'a;
+/// Looks up an imported spectrum of a kind (a source's, a detector's response) by name:
+/// (wavelength µm, value).
+pub type SpectrumLookup<'a> =
+    dyn Fn(&str, crate::curves::Kind) -> Result<Vec<(f64, f64)>, String> + 'a;
 
 /// A lookup for files read without a library: every spectrum is missing.
-pub fn no_spectra(name: &str) -> Result<Vec<(f64, f64)>, String> {
+pub fn no_spectra(name: &str, _: crate::curves::Kind) -> Result<Vec<(f64, f64)>, String> {
     Err(format!(
         "no spectrum `{name}`: no data directory is set to look for imported ones"
     ))
@@ -1796,10 +1879,10 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             .curve(name)
             .map_or_else(|| (lookups.curves)(name), Ok)
     };
-    let merged_spectra = |name: &str| {
+    let merged_spectra = |name: &str, kind| {
         embedded
-            .spectrum(name)
-            .map_or_else(|| (lookups.spectra)(name), Ok)
+            .spectrum(name, kind)
+            .map_or_else(|| (lookups.spectra)(name, kind), Ok)
     };
     let lookups = &Lookups {
         materials: &merged_materials,
@@ -2382,6 +2465,7 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
                     "quantum_efficiency",
                     "dof",
                     "returning",
+                    "passive",
                 ],
             ),
             &item.context,
@@ -2395,8 +2479,9 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             frame: placement.frame(&item)?,
             size,
             pixels: item.count_pair("pixels")?,
-            quantum_efficiency: quantum_efficiency(&item)?,
+            quantum_efficiency: quantum_efficiency(&item, lookups.spectra)?,
             returning: returning(&item)?,
+            passive: passive(&item)?,
         });
         let frame = scene.detectors[scene.detectors.len() - 1].frame;
         let target = Target::Detector(item.text("id")?.to_owned());
@@ -2408,6 +2493,24 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
     check_dofs(&scene)?;
     scene.tolerances = crate::tolerance::tolerances(&root, &scene, &[])?;
     scene.placed().map_err(|e| error(e.to_string()))
+}
+
+/// A detector's `passive = true | false` (default false): it records what crosses it, each
+/// way apart, and stops nothing (M21d).
+pub(crate) fn passive(item: &Item) -> Result<bool, FileError> {
+    let passive = match item.table.get("passive") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| error(format!("{}: `passive` must be true or false", item.context)))?,
+    };
+    if passive && returning(item)? {
+        return Err(error(format!(
+            "{}: give `passive` or `returning`: a passive detector records both ways",
+            item.context
+        )));
+    }
+    Ok(passive)
 }
 
 /// A detector's `returning = true | false` (default false): it records only the light

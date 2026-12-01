@@ -5,8 +5,9 @@
 //! a few wavelengths, one per band of at most [`SourceSpectrum::step`], and each ray carries
 //! its band's nodes, which the curves it meets act on one by one
 //! (`optobench_trace::nonsequential::Band`). The nodes are every point of the spectrum and
-//! of the curves in the scene, with none further apart than [`FINEST_GAP`]; power is summed
-//! by the trapezium rule.
+//! of the curves in the scene (and of its detectors' responses, dyes and diffuse
+//! reflectances), with none further apart than [`FINEST_GAP`] and more where a curve is
+//! steep ([`STEEPEST`]); power is summed by the trapezium rule.
 
 use optobench_trace::coating::Coating;
 use optobench_trace::nonsequential::{Band, Role};
@@ -26,7 +27,11 @@ const SAME: f64 = 1e-9;
 /// are left out that lie closest together.
 pub const MOST_NODES: usize = 20_000;
 
-/// Either side of an ideal filter's edge, where it steps (µm).
+/// The most ln T changes between nodes where a curve's T is interpolated in optical
+/// density: an exponential's trapezium over such a step is right to its square over 12.
+pub const STEEPEST: f64 = 0.05;
+
+/// Either side of an ideal filter's edge, where it steps, and of a table's end (µm).
 const EDGE: f64 = 1e-7;
 
 /// A source's continuous spectrum.
@@ -196,18 +201,60 @@ impl Source {
     }
 }
 
-/// The wavelengths at which the coatings of a system change (µm).
-fn breakpoints(built: &Built) -> Vec<f64> {
+/// A curve's points, and between them more where T changes by much (µm).
+fn curve_marks(curve: &optobench_trace::coating::CoatingCurve, out: &mut Vec<f64>) {
+    out.extend(curve.points().iter().map(|p| p.0));
+    for pair in curve.points().windows(2) {
+        let ((w0, _, t0), (w1, _, t1)) = (pair[0], pair[1]);
+        if t0 > 0.0 && t1 > 0.0 {
+            let parts = ((t1 / t0).ln().abs() / STEEPEST).ceil() as usize;
+            out.extend((1..parts).map(|k| w0 + (w1 - w0) * k as f64 / parts as f64));
+        }
+    }
+}
+
+/// A table's points, with either side of its ends, beyond which it says nothing (µm).
+fn table_marks(table: &optobench_materials::Spectrum, out: &mut Vec<f64>) {
+    if let optobench_materials::Spectrum::Table(rows) = table {
+        out.extend(rows.iter().map(|r| r.0));
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            out.extend([first.0 - EDGE, last.0 + EDGE]);
+        }
+    }
+}
+
+/// The wavelengths at which the coatings of a system, and what else of the scene acts on
+/// light by its wavelength, change (µm).
+fn breakpoints(scene: &Scene, built: &Built) -> Vec<f64> {
     let mut out = Vec::new();
+    for detector in &scene.detectors {
+        if let Some(q) = &detector.quantum_efficiency {
+            table_marks(&q.curve, &mut out);
+        }
+    }
+    for dye in &scene.fluorophores {
+        if let Some(cross_section) = &dye.one_photon {
+            table_marks(cross_section, &mut out);
+        }
+    }
+    for element in &scene.elements {
+        if let crate::ElementKind::Sample {
+            diffuse: Some(diffuse),
+            ..
+        } = &element.kind
+        {
+            table_marks(&diffuse.reflectance, &mut out);
+        }
+    }
     for face in &built.system.faces {
         let Role::Refract { coating, .. } = &face.role else {
             continue;
         };
         match coating {
-            Coating::Curve(curve) => out.extend(curve.points().iter().map(|p| p.0)),
+            Coating::Curve(curve) => curve_marks(curve, &mut out),
             Coating::Pair(pair) => {
-                out.extend(pair.s.points().iter().map(|p| p.0));
-                out.extend(pair.p.points().iter().map(|p| p.0));
+                curve_marks(&pair.s, &mut out);
+                curve_marks(&pair.p, &mut out);
             }
             Coating::Bands(bands) => {
                 for &(low, high) in &bands.pass {
@@ -233,7 +280,7 @@ impl Scene {
         if self.sources.iter().all(|s| s.table.is_none()) {
             return vec![None; self.sources.len()];
         }
-        let marks = breakpoints(built);
+        let marks = breakpoints(self, built);
         let mut bands: Vec<Band> = Vec::new();
         let mut of = Vec::new();
         for (index, source) in self.sources.iter().enumerate() {
@@ -328,4 +375,47 @@ pub(crate) fn arrived<'a>(
     }
     out.retain(|a| a.nodes.iter().any(|n| n.1 > 0.0));
     out
+}
+
+/// Light by wavelength: of sources with a continuous spectrum, and of single wavelengths.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Light {
+    /// Per source with a continuous spectrum.
+    pub spectra: Vec<ArrivedSpectrum>,
+    /// (µm, W), by wavelength.
+    pub lines: Vec<(f64, f64)>,
+}
+
+impl Light {
+    /// All of it (W).
+    pub fn power(&self) -> f64 {
+        self.spectra
+            .iter()
+            .flat_map(|s| s.nodes.iter().map(|n| n.1))
+            .chain(self.lines.iter().map(|l| l.1))
+            .sum()
+    }
+}
+
+/// Adds up light: (band, wavelength, shares, power) each.
+pub fn light<'a>(
+    bands: &[Band],
+    records: impl Iterator<Item = (Option<usize>, f64, &'a [f64], f64)>,
+) -> Light {
+    let mut lines: Vec<(f64, f64)> = Vec::new();
+    let mut banded = Vec::new();
+    for (band, wavelength, shares, power) in records {
+        match band {
+            Some(b) => banded.push((b, shares, power)),
+            None => match lines.iter_mut().find(|l| (l.0 - wavelength).abs() <= SAME) {
+                Some(line) => line.1 += power,
+                None => lines.push((wavelength, power)),
+            },
+        }
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Light {
+        spectra: arrived(bands, banded.into_iter()),
+        lines,
+    }
 }

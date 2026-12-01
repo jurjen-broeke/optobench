@@ -880,10 +880,9 @@ pub fn load_spectrum(root: &Path, name: &str, kind: Kind) -> Result<Spectrum, St
     ))
 }
 
-/// The points of the source's spectrum stored under `name` (wavelength µm, relative power
-/// per nm).
-pub fn load_source(root: &Path, name: &str) -> Result<Vec<(f64, f64)>, String> {
-    match load_spectrum(root, name, Kind::Source)? {
+/// The points of the spectrum of kind `kind` stored under `name` (wavelength µm, value).
+pub fn load_points(root: &Path, name: &str, kind: Kind) -> Result<Vec<(f64, f64)>, String> {
+    match load_spectrum(root, name, kind)? {
         Spectrum::Table(points) => Ok(points),
         Spectrum::Constant(_) => Err(format!("curve `{name}` is no table")),
     }

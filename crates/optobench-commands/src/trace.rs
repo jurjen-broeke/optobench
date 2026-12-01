@@ -309,9 +309,9 @@ pub(crate) fn load_text(
         Some(root) => optobench_io::curves::load(root, name),
         None => optobench_io::coatings::no_curves(name),
     };
-    let spectra = |name: &str| match &data {
-        Some(root) => optobench_io::curves::load_source(root, name),
-        None => scene_file::no_spectra(name),
+    let spectra = |name: &str, kind| match &data {
+        Some(root) => optobench_io::curves::load_points(root, name, kind),
+        None => scene_file::no_spectra(name, kind),
     };
     let lookups = scene_file::Lookups {
         materials: &lookup,
@@ -421,6 +421,12 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
                 "angular_bin_deg": optobench_scene::ANGULAR_BIN_DEGREES,
                 "angular_power_w": d.angular,
             });
+            // Light of a continuous spectrum, or crossing a passive detector, by wavelength.
+            if d.passive() || !d.spectra.is_empty() {
+                if let Some(detector) = scene.detectors.iter().find(|x| x.id == d.id) {
+                    value["light"] = crate::light::detector_light(d, detector, None);
+                }
+            }
             // A returning detector stops nothing; it weighs the light coming back.
             if d.returning {
                 value["returning"] = json!(true);
@@ -723,6 +729,32 @@ pub(crate) fn view(parameters: &Parameters) -> Result<Value, CommandError> {
             item
         })
         .collect();
+    // Passive detectors have no face: their outlines, drawn as they stand.
+    let mut items = items;
+    for d in scene.detectors.iter().filter(|d| d.passive) {
+        let (w, h) = (0.5 * d.size.0, 0.5 * d.size.1);
+        let corners = [(-w, -h), (w, -h), (w, h), (-w, h), (-w, -h)].map(|(x, y)| {
+            d.frame
+                .to_parent_point(optobench_math::Vec3::new(x, y, 0.0))
+        });
+        for p in corners {
+            low = optobench_math::Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
+            high = optobench_math::Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
+        }
+        let mut item = json!({
+            "kind": "detector",
+            "id": d.id,
+            "occurrence": Value::Null,
+            "role": "detector",
+            "lines": [corners.map(point)],
+            "origin": point(d.frame.origin()),
+            "axis": point(d.frame.axes()[2]),
+        });
+        if fineness.is_some() {
+            item["mesh"] = json!({ "positions": [], "normals": [], "triangles": [] });
+        }
+        items.push(item);
+    }
     Ok(json!({
         "items": items,
         "sources": scene.sources.iter().map(|s| json!({
@@ -1006,9 +1038,9 @@ pub(crate) fn export_placements(parameters: &Parameters) -> Result<Value, Comman
         Some(root) => optobench_io::curves::load(root, name),
         None => optobench_io::coatings::no_curves(name),
     };
-    let spectra = |name: &str| match &data {
-        Some(root) => optobench_io::curves::load_source(root, name),
-        None => scene_file::no_spectra(name),
+    let spectra = |name: &str, kind| match &data {
+        Some(root) => optobench_io::curves::load_points(root, name, kind),
+        None => scene_file::no_spectra(name, kind),
     };
     let lookups = scene_file::Lookups {
         materials: &lookup,

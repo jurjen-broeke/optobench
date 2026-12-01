@@ -18,7 +18,7 @@
 //!   [0.3, 0.988, 0.012],
 //! ]
 //!
-//! [resolved.spectrum."led-470"]    # a source's
+//! [resolved.spectrum."led-470"]    # a source's, or with kind = "detector" a response
 //! sha256 = "…"
 //! source = "…"
 //! redistribute = false
@@ -58,6 +58,9 @@ pub struct Entry<T> {
     pub table: Table,
 }
 
+/// A spectrum, (wavelength µm, value), and what kind it is.
+pub type KindSpectrum = (crate::curves::Kind, Vec<(f64, f64)>);
+
 /// The `[resolved]` section of a file.
 #[derive(Debug, Clone, Default)]
 pub struct Embedded {
@@ -65,8 +68,8 @@ pub struct Embedded {
     pub parts: Vec<Entry<Part>>,
     /// R/T curves.
     pub curves: Vec<Entry<CoatingCurve>>,
-    /// Sources' spectra: (wavelength µm, relative power per nm).
-    pub spectra: Vec<Entry<Vec<(f64, f64)>>>,
+    /// Spectra, (wavelength µm, value), with their kinds: a source's, a detector's response.
+    pub spectra: Vec<Entry<KindSpectrum>>,
     /// Materials.
     pub materials: Vec<Entry<Medium>>,
 }
@@ -202,7 +205,7 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
         let context = format!("[resolved.spectrum.\"{name}\"]");
         check_keys(
             table,
-            &["sha256", "source", "redistribute", "points"],
+            &["sha256", "source", "redistribute", "kind", "points"],
             &context,
         )?;
         let points = table
@@ -222,12 +225,24 @@ pub fn read(root: &Table) -> Result<Embedded, FileError> {
             })
             .ok_or_else(|| {
                 error(format!(
-                    "{context}: `points` is a list of [wavelength_um, relative power per nm]"
+                    "{context}: `points` is a list of [wavelength_um, value]"
                 ))
             })?;
+        let kind = match table.get("kind") {
+            None => crate::curves::Kind::Source,
+            Some(v) => v
+                .as_str()
+                .and_then(crate::curves::Kind::parse)
+                .filter(|k| *k != crate::curves::Kind::Filter)
+                .ok_or_else(|| {
+                    error(format!(
+                        "{context}: `kind` is \"source\", \"detector\" or \"actuator\""
+                    ))
+                })?,
+        };
         embedded.spectra.push(Entry {
             name: name.clone(),
-            value: points,
+            value: (kind, points),
             sha256: checksum(table, &context)?,
             table: table.clone(),
         });
@@ -270,12 +285,12 @@ impl Embedded {
             .map(|e| e.value.clone())
     }
 
-    /// The embedded spectrum of this name.
-    pub fn spectrum(&self, name: &str) -> Option<Vec<(f64, f64)>> {
+    /// The embedded spectrum of this name and kind.
+    pub fn spectrum(&self, name: &str, kind: crate::curves::Kind) -> Option<Vec<(f64, f64)>> {
         self.spectra
             .iter()
-            .find(|e| e.name == name)
-            .map(|e| e.value.clone())
+            .find(|e| e.name == name && e.value.0 == kind)
+            .map(|e| e.value.1.clone())
     }
 
     /// The embedded curve of this name.

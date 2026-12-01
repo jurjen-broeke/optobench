@@ -114,6 +114,10 @@ pub enum Type {
     LibraryMirror,
     /// A screen.
     Screen,
+    /// A detector that counts by an imported response.
+    Camera,
+    /// A detector that stops nothing.
+    Passive,
     /// A detector of returning light.
     Returning,
     /// An ideal objective.
@@ -128,7 +132,7 @@ pub enum Type {
 
 impl Type {
     /// Every type, by category.
-    pub const ALL: [Type; 33] = [
+    pub const ALL: [Type; 35] = [
         Type::Singlet(Shape::Biconvex),
         Type::Singlet(Shape::PlanoConvex),
         Type::Singlet(Shape::PlanoConcave),
@@ -157,6 +161,8 @@ impl Type {
         Type::ConvexMirror,
         Type::LibraryMirror,
         Type::Screen,
+        Type::Camera,
+        Type::Passive,
         Type::Returning,
         Type::Objective,
         Type::Sample,
@@ -188,7 +194,7 @@ impl Type {
             Type::FlatMirror | Type::ConcaveMirror | Type::ConvexMirror | Type::LibraryMirror => {
                 Category::Mirror
             }
-            Type::Screen | Type::Returning => Category::Detector,
+            Type::Screen | Type::Camera | Type::Passive | Type::Returning => Category::Detector,
             Type::Objective | Type::Sample => Category::Microscopy,
             Type::Iris | Type::Tube => Category::Mechanics,
         }
@@ -227,6 +233,8 @@ impl Type {
             Type::ConvexMirror => "Convex mirror",
             Type::LibraryMirror => "Mirror from the library",
             Type::Screen => "Screen",
+            Type::Camera => "Camera",
+            Type::Passive => "Passive detector",
             Type::Returning => "Returning detector",
             Type::Objective => "Ideal objective",
             Type::Sample => "Sample",
@@ -266,6 +274,8 @@ impl Type {
             Type::ConvexMirror => "spreads light: focal length half its radius",
             Type::LibraryMirror => "a mirror of your parts library",
             Type::Screen => "stops the light and measures it",
+            Type::Camera => "stops the light and counts it by an imported response",
+            Type::Passive => "stops nothing and reads what goes through, each way apart",
             Type::Returning => "stops nothing and weighs the light coming back",
             Type::Objective => "a perfect objective, from its focal length and NA",
             Type::Sample => "flat layers, such as water under a cover glass",
@@ -302,7 +312,7 @@ impl Type {
             | Type::Led
             | Type::Isotropic => "source",
             Type::FlatMirror | Type::ConcaveMirror | Type::ConvexMirror => "mirror",
-            Type::Screen | Type::Returning => "detector",
+            Type::Screen | Type::Camera | Type::Passive | Type::Returning => "detector",
             Type::Objective => "objective",
             Type::Sample => "sample",
             Type::Iris => "iris",
@@ -518,6 +528,8 @@ impl Type {
             | Type::LibraryLens
             | Type::LibraryMirror
             | Type::Screen
+            | Type::Camera
+            | Type::Passive
             | Type::Returning
             | Type::Sample
             | Type::Iris
@@ -1095,8 +1107,17 @@ pub fn piece(
                 true,
             ))
         }
-        Type::Screen | Type::Returning => {
+        Type::Screen | Type::Camera | Type::Passive | Type::Returning => {
             let mut keys = vec![("size", json!([20, 20])), ("pixels", json!([64, 64]))];
+            if kind == Type::Camera {
+                let Filling::Curve(response) = filling else {
+                    return Err("choose a response".into());
+                };
+                keys.push(("quantum_efficiency", json!({ "curve": response })));
+            }
+            if kind == Type::Passive {
+                keys.push(("passive", json!(true)));
+            }
             if kind == Type::Returning {
                 keys.push(("returning", json!(true)));
             }
@@ -1255,8 +1276,8 @@ mod tests {
         for layout in ["planar", "table"] {
             let (text, design) = start(layout);
             for kind in Type::ALL {
-                if matches!(kind, Type::LibraryLens | Type::LibraryMirror) {
-                    // A part must be chosen; placed as any other then.
+                if matches!(kind, Type::LibraryLens | Type::LibraryMirror | Type::Camera) {
+                    // A part or response must be chosen; placed as any other then.
                     assert!(piece(kind, &starting(kind), &Filling::Answers, &none).is_err());
                     continue;
                 }
@@ -1282,7 +1303,7 @@ mod tests {
                 tried += 1;
             }
         }
-        assert_eq!(tried, 2 * (Type::ALL.len() - 2) - 1);
+        assert_eq!(tried, 2 * (Type::ALL.len() - 3) - 1);
     }
 
     #[test]

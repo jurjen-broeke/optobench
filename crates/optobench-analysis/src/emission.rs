@@ -263,13 +263,26 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
                     count.counted.as_mut(),
                     alone.detectors[detector].quantum_efficiency.as_ref(),
                 ) {
-                    let efficiency = q.curve.at(wavelength).map_err(|e| {
-                        format!(
-                            "detector `{}`: no quantum efficiency at {wavelength} µm ({e})",
-                            count.id
-                        )
-                    })?;
-                    counted.add(of(remaining * efficiency));
+                    // Of a band every node at its own wavelength.
+                    let nodes: Vec<(f64, f64)> = match record.band {
+                        None => vec![(wavelength, remaining)],
+                        Some(b) => built.system.bands()[b]
+                            .wavelengths
+                            .iter()
+                            .zip(&record.shares)
+                            .filter(|(_, share)| **share > 0.0)
+                            .map(|(&w, share)| (w, remaining * share))
+                            .collect(),
+                    };
+                    for (w, watts) in nodes {
+                        let efficiency = q.curve.at(w).map_err(|e| {
+                            format!(
+                                "detector `{}`: no quantum efficiency at {w} µm ({e})",
+                                count.id
+                            )
+                        })?;
+                        counted.add(Amount::of(watts * efficiency, w));
+                    }
                 }
             }
             End::Clipped { face } => {

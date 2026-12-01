@@ -52,6 +52,20 @@ pub struct CoatingCurve {
     name: Option<String>,
     /// The angle of incidence in air it is for (radians), where its table says.
     angle: Option<f64>,
+    /// See [`CoatingCurve::floor`].
+    floor: Option<f64>,
+}
+
+/// The floor of a curve's points (see [`CoatingCurve::floor`]).
+fn floor_of(points: &[(f64, f64, f64)]) -> Option<f64> {
+    let least = points.iter().map(|p| p.2).fold(f64::MAX, f64::min);
+    let greatest = points.iter().map(|p| p.2).fold(0.0, f64::max);
+    if least <= 0.0 {
+        let positive = points.iter().map(|p| p.2).filter(|t| *t > 0.0);
+        return positive.reduce(f64::min);
+    }
+    let plateau = points.iter().filter(|p| at_floor(p.2, least)).count();
+    (plateau >= 3 && greatest > 2.0 * least).then_some(least)
 }
 
 /// How a curve moves with the angle of incidence: the curve known at one angle, and the
@@ -121,8 +135,10 @@ impl CoatingCurve {
                 return Err(CurveError::InvalidRow { row });
             }
         }
+        let floor = floor_of(&points);
         Ok(Self {
             points,
+            floor,
             shift: None,
             name: None,
             angle: None,
@@ -223,14 +239,7 @@ impl CoatingCurve {
     /// tables end at a fixed value where the filter blocks; the least T above zero where
     /// the table holds zeros. A T at or below it says "at most". `None`: no floor.
     pub fn floor(&self) -> Option<f64> {
-        let least = self.points.iter().map(|p| p.2).fold(f64::MAX, f64::min);
-        let greatest = self.points.iter().map(|p| p.2).fold(0.0, f64::max);
-        if least <= 0.0 {
-            let positive = self.points.iter().map(|p| p.2).filter(|t| *t > 0.0);
-            return positive.reduce(f64::min);
-        }
-        let plateau = self.points.iter().filter(|p| at_floor(p.2, least)).count();
-        (plateau >= 3 && greatest > 2.0 * least).then_some(least)
+        self.floor
     }
 
     /// The curve read at `wavelength` for light whose `n sin θ` is `invariant`: moved by

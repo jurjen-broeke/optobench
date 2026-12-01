@@ -45,6 +45,7 @@ const KINDS: &[&str] = &[
     "tolerance-sensitivity",
     "tolerance-yield",
     "curve",
+    "detector-spectrum",
 ];
 
 /// The parameters of `of = "sweep"` and `of = "optimize"`, passed on to those commands.
@@ -494,6 +495,14 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
                 _ => graphs::psf_section(&psf).ok_or_else(|| fail("no section".into()))?,
             })
         }
+        "detector-spectrum" => {
+            let detector = detector_of(parameters, &scene, &path)?;
+            let trace = scene.trace().map_err(|e| fail(e.to_string()))?;
+            Ok(graphs::detector_spectrum(
+                &scene,
+                &trace.detectors[detector],
+            ))
+        }
         "focus" | "spot" | "irradiance" => {
             let detector = detector_of(parameters, &scene, &path)?;
             let trace = scene.trace().map_err(|e| fail(e.to_string()))?;
@@ -551,6 +560,8 @@ fn file_name(path: &str) -> String {
 ///   `detector`, `polarization`, `samples`, `axial`, `lateral`, `points`; `section` as
 ///   [columns, rows]);
 /// - `focus`, `spot`, `irradiance`: the trace at `detector`;
+/// - `detector-spectrum`: the spectral power on `detector`, per source with a continuous
+///   spectrum (single wavelengths are in its notes);
 /// - `gaussian`: a Gaussian `source` along its path;
 /// - `sweep`: the `sweep` command's `dof`, `values` or `from`, `to`, `steps`, with
 ///   `quantity` (`centroid`, `power`, `rms`, `pointing` at `detector`, or `chief` at

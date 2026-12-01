@@ -302,27 +302,41 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21d The light at the sample
 
-- [ ] A detector with `passive = true`: records what goes through and stops nothing
-      (both ways apart)
-- [ ] Every detector: spectral power and photons, mean and peak wavelength, the share in a
-      given band; graph kind `detector-spectrum`
-- [ ] `quantum_efficiency` also from an imported response (`{ curve = "<name>" }`), kept by
-      `embed`; light outside its range reported apart
-- [ ] Report `illumination`: power, irradiance and spectrum at the sample through the
-      objective; per source the share outside its exciter's band; per fluorophore the
-      excitation rate ∫ σ₁(λ) Φ(λ) dλ with M11b's saturation check
+- [x] A detector with `passive = true`: records what goes through and stops nothing
+      (both ways apart): a plane the rays cross uncut, so it changes no other result. It is
+      drawn in the window, and added there (Detector › Passive detector)
+- [x] Every detector: spectral power and photons, mean and peak wavelength, the share in a
+      given band (`light` in `trace`, where a continuous spectrum arrives or the detector is
+      passive; `band_nm` in `illumination`); graph kind `detector-spectrum`
+- [x] `quantum_efficiency` also from an imported response (`{ curve = "<name>" }`), kept by
+      `embed`; light outside its range reported apart. A camera in the Add controls (M21i)
+- [x] Report `illumination`: power, irradiance and spectrum at the sample through the
+      objective; per source the share outside its exciter's band (where T is at least half
+      its greatest); per fluorophore the excitation rate ∫ σ₁(λ) Φ(λ) dλ at the greatest and
+      the mean irradiance, with M11b's saturation check
+- [x] The grid of M21c refined: nodes also at the points of responses, dyes and diffuse
+      reflectances, and where a curve is steep (at most 0.05 in ln T between nodes); a sparse
+      curve's edge was summed 0.4 % wrong before
 
 ## M21e Backscatter and blocking
 
-- [ ] Reflections from cover glass and sample faces followed far enough: a cutoff of their
-      own for leak calculations (proposed 1e-12 of the launched power), its cost measured
-- [ ] Light scattered back by the sample: a user-given diffuse reflectance (Lambertian,
-      with its source), launched as rays into the objective
+- [x] Reflections from cover glass and sample faces followed far enough: a cutoff of their
+      own for leak calculations (1e-12 of the launched power, `cutoff`), its cost measured: a
+      GFP cube, an objective and a cover glass, 0.05 s for one wavelength (30 000 rays) and
+      0.24 s for a 350–900 nm lamp (110 000 rays). The result stands from 1e-9 to 1e-15 with a
+      housing. Without one the light that the exciter sends back goes round the emitter, and
+      a cutoff of 1e-9 misses it (OD 12.4 instead of 9.4): leaks need the housing in the
+      design
+- [x] Light scattered back by the sample: a user-given diffuse reflectance (Lambertian, with
+      its source, `diffuse_reflectance` with the layer that scatters), launched as rays into
+      the objective's cone; the rest is reported, and scattered light is not scattered again
 - [ ] Later, not part of the exit: Monte Carlo exits by position and angle (M15 extended;
       it keeps only totals today) in its place
-- [ ] Report `leak`: per source and detector, the excitation light arriving, its spectrum,
-      which filter took how many OD, and the OD still needed for a wanted signal to
-      background ratio. The angle model applies, as blocking falls off axis
+- [x] Report `leak`: per source and detector, the excitation light arriving on main paths, by
+      reflection and scattered, its spectrum, which filter took how many OD (averaged over
+      the paths by the power they bring), the share that rests on a curve's floor, and the OD
+      still needed for a wanted signal to background ratio (`signal_w`, `ratio`). The angle
+      model applies, as blocking falls off axis
 
 ## M21f Fluorescence on the detector
 
@@ -396,7 +410,7 @@ Properties offers three of the six kinds of source.
       changing the kind leaves a design that reads
 - [x] **Mirror**: flat, concave, convex, from the library
 - [x] **Detector**: screen, returning
-- [ ] A camera from an imported response (with M21d)
+- [x] A camera from an imported response, and a passive detector (with M21d)
 - [x] **Microscopy**: ideal objective, sample
 - [x] **Mechanics**: iris, tube
 - [x] Every type is added in both layouts where it exists there (a cube: table layouts
@@ -437,9 +451,9 @@ web tools are not used for reference values (AGENTS.md, clean-room).
       one, with curves that move with the angle too: to 1e-9 where the index is constant;
       with dispersion the difference reported (a fused-silica window: 1.6e-5 for 80 nm in
       one band, of second order in the band's width)
-- [ ] d: LED spectrum × exciter × beamsplitter × objective, folded by hand; a passive
+- [x] d: LED spectrum × exciter × beamsplitter × objective, folded by hand; a passive
       detector changes no other result
-- [ ] e: exciter and emitter of OD 6 in series with a known reflector: the leak to 1e-9
+- [x] e: exciter and emitter of OD 6 in series with a known reflector: the leak to 1e-9
       relative, with none lost to the cutoff; Lambertian collection NA² / n² (n sin θ =
       NA, source under index n)
 - [ ] f: M11c's collection cone times ∫ emission × T × QE; crosstalk of two made-up dyes

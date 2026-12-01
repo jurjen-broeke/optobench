@@ -208,7 +208,9 @@ fn the_bands_chosen_do_not_matter_without_dispersion_and_little_with_it() {
     assert!(fine.records.len() > 5 * coarse.records.len());
     for k in 0..2 {
         let (a, b) = (coarse.detectors[k].power, fine.detectors[k].power);
-        assert!((a - b).abs() <= 1e-9 * a, "{a} {b}");
+        // Bands' edges are nodes too, so other bands sum other points of the same curves:
+        // the same to far below what the nodes resolve (2e-4 where a curve is steep).
+        assert!((a - b).abs() <= 2e-6 * a, "{a} {b}");
     }
     // Through a bare window of fused silica the power follows the index. A band is traced
     // at its mean wavelength, so what is left is of second order: 2 T (dR/dn) n″ σ² / 2,

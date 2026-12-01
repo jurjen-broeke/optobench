@@ -29,6 +29,7 @@ fn detector(id: &str, frame: Frame) -> Detector {
         pixels: (40, 40),
         quantum_efficiency: None,
         returning: false,
+        passive: false,
     }
 }
 
@@ -272,6 +273,7 @@ fn free_space(source: Source, detector_z: f64, size: f64) -> SceneTrace {
             pixels: (10, 10),
             quantum_efficiency: None,
             returning: false,
+            passive: false,
         }],
         ..empty()
     };
