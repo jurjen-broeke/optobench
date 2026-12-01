@@ -43,6 +43,10 @@ With the user (2026-11-30):
   properly focused: no threshold and no judgement of what is enough (Q8). Multiphoton
   uncaging is an option for later
 
+With the user (2026-12-01), for M21i: placing a type of filter no imported curve has offers
+the import, or an ideal filter from typed values, marked as ideal (Q15); the categories are
+those listed, with beamsplitters and cubes under Filters (Q16).
+
 ## Scope
 
 In: layouts (standalone). Single-band, multiband, longpass, shortpass and notch filters,
@@ -229,39 +233,52 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
       index and its source
 - [x] s and p curves imported with their polarisation and measured as a pair (`s`, `p` of
       `curve-properties`); a polarised source in a trace comes with M21c
-- [ ] The warning beyond 5° from the curve's angle for curves without an effective index, in
-      `trace` (with M21b's warnings)
+- [x] The warning beyond 5° from the curve's angle for curves without an effective index, in
+      `trace` (the main paths' light; a curve that does not say its angle gets none)
 - [ ] Curves shown in the window (M21h's curve view; the import's warnings are)
 - [x] Licence review entry for vendors' filter spectra: never bundled,
       `redistribute = false`, tests never need them
 
 ## M21b Elements and cubes
 
-- [ ] Element kinds `filter` and `beamsplitter`, from a library part or a curve with
+- [x] Element kinds `filter` and `beamsplitter`, from a library part or a curve with
       thickness (default 2.0 mm), clear aperture and material; the defaults are 2.0 mm and
-      21 mm for a filter; 25.2 × 35.6 × 1.05 mm, fused silica and the 80 % ellipse for a
-      beamsplitter; what was defaulted is listed in the results; `beamsplitter` also with constant R and T. A curve still
-      counts once for the whole part; the substrate's shift and back reflection come from
-      the trace
-- [ ] Rectangular plates with an elliptical clear aperture in layouts (a refracting face's
-      clear aperture is only a radius today, `Role::Refract`); outside it the light clips
-- [ ] Both branches of a beamsplitter are main paths; a reflection at any other face stays
-      a ghost. Designs without a beamsplitter trace exactly as before
-- [ ] A `[[cube]]` in table layouts: exciter, beamsplitter and emitter, each optional,
+      21 mm for a filter (25 mm diameter, fused silica); 25.2 × 35.6 × 1.05 mm, fused silica
+      and the 80 % ellipse for a beamsplitter; what was defaulted is listed in the results
+      (`assumed` in `trace`); `beamsplitter` also with constant R and T. A curve still
+      counts once for the whole part, and so do constant values: the second face is then
+      ideal. The substrate's shift comes from the trace; its back reflection only where the
+      second face is given its own coating (`coatings`), as a curve already holds it
+- [x] Rectangular plates with an elliptical clear aperture in layouts; outside it the light
+      clips. The longer side lies in the plane of the 45° tilt: the horizontal one where the
+      normal is horizontal, else the vertical one, or as `long_side` says
+- [x] Both branches of a beamsplitter are main paths, also with `split = false`; a reflection
+      at any other face stays a ghost. Designs without a beamsplitter trace exactly as
+      before. What follows one path (PSF, Gaussian beam, pulses, excitation, fields, the
+      sweep's chief ray, alignment irises) takes the branch that reaches the detector asked
+      for, or of several the one with the most power
+- [x] A `[[cube]]` in table layouts: exciter, beamsplitter and emitter, each optional,
       placed as one by its centre and port directions: beamsplitter at 45°, exciter and
       emitter perpendicular to their beams, the emission seat with an optional tilt
-      (default 0).
-      It rotates and moves as a group; its walls clip. The same three elements placed one
-      by one trace identically
-- [ ] Cubes from the parts library: a part of `type = "cube"` with its outline, axis
+      (`tilted_emission`, default false). Either the excitation or the emission is the
+      reflected light. It slides and turns as a group (`dof`); its walls clip (a `housing`
+      proxy, open at the ports used). The plane of its ports is horizontal or vertical. The
+      same three elements placed one by one trace identically
+- [x] Cubes from the parts library: a part of `type = "cube"` with its outline, axis
       height, port openings, seat distances and emission seat tilt, from the vendor's
-      drawing or STEP file. The user adds others; none is bundled
-- [ ] A set imported as one (a ZIP) fills a cube: the 45° curve is the beamsplitter, and
-      exciters and emitters are offered where a set has several of each
-- [ ] Planar layouts: a beamsplitter may `fold` the axis (one branch along the axis); the
-      other branch needs a table layout (Q5)
-- [ ] The ledger books light outside a curve's range apart from `stopped`, with a warning
-      naming the curve and the wavelengths. The window's `filter` kind works
+      drawing or STEP file. The user adds others; none is bundled. Without one a cube has no
+      walls and seats its filters at 15 mm
+- [x] A set imported as one (a ZIP) fills a cube: `cube-set` finds the 45° curve and tells
+      exciters (more reflected by it than transmitted) from emitters; where a set has
+      several of each it lists them to choose from
+- [x] Planar layouts: a beamsplitter may `fold` the axis, or leave it straight
+      (`reflects`); the other branch needs a table layout (Q5)
+- [x] The ledger books light outside a curve's range apart from `stopped`
+      (`outside_curves_w`), with a warning naming the curve and the wavelengths. The
+      window's `filter` kind works, and `beamsplitter`: changing an element's kind leaves a
+      design that reads
+- [ ] In the window: adding filters, beamsplitters and cubes (M21i), and moving a cube by its
+      handles (M21h)
 
 ## M21c Sources
 
@@ -327,16 +344,59 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21h In the window
 
-- [ ] Add filter, beamsplitter and cube; parts picked from the library with a small curve
-      preview; light path colours by wavelength
+- [ ] Parts picked from the library with a small curve preview; light path colours by
+      wavelength (adding the elements: M21i)
+- [ ] A cube moved and turned by its handles, and its Properties
 - [ ] Spectra shown together: source, exciter, beamsplitter, emitter, excitation and
       emission, QE, linear or OD
 - [ ] The reports above as tables with warnings; `combinations` with its ranking
 
+## M21i The Add controls
+
+Asked for by the user (2026-12-01): one button per category, with the types in it, so that
+similar items are grouped, the interface is less cluttered, and an item is placed as the
+right type from the start instead of being adjusted afterwards.
+
+Today the ribbon has six Add buttons, one type each: Lens (opens the library's lenses, or a
+biconvex singlet), Mirror (flat), Source (collimated), Detector (screen), Iris and Tube.
+Objectives, samples, ideal lenses, filters, beamsplitters and cubes cannot be added there.
+Properties offers three of the six kinds of source.
+
+- [ ] A category button shows its types in a menu, with an icon, a name and one line of help
+      each. Clicking the button itself adds the type last used (shown on it); the arrow
+      opens the menu. The choice is remembered per category
+- [ ] **Lens**: biconvex, plano-convex, plano-concave, biconcave, meniscus, cemented doublet,
+      ideal lens, from the library. A singlet or doublet asks for its focal length,
+      diameter and glass before it is placed, and takes its radii from the lens editor's
+      own design; convex-plano or plano-convex by which side faces the light
+- [ ] **Filters**: bandpass, multiband, longpass, shortpass, notch, neutral; beamsplitter
+      (dichroic, or neutral with its reflectance); filter cube, also from an imported set
+      (`cube-set`). A type lists the imported curves and library parts of that class
+      (`curve-properties`), with a small preview. When there is none, it offers the import
+      first, and as the alternative an ideal filter (Q15)
+- [ ] An ideal filter as a kind of coating: a band or an edge, T inside and OD outside, as the
+      user types them; marked as ideal in every result that rests on it
+- [ ] **Source**: collimated, Gaussian, point, fibre, LED, isotropic, each with its own
+      values filled in, and asked for wavelength and power; all six also in Properties, where
+      changing the kind leaves a design that reads (as M21b does for elements)
+- [ ] **Mirror**: flat, concave, convex, from the library
+- [ ] **Detector**: screen, returning, and a camera from an imported response (with M21d)
+- [ ] **Microscopy**: ideal objective, sample
+- [ ] **Mechanics**: iris, tube
+- [ ] Every type is added in both layouts where it exists there (a cube: table layouts
+      only, said in its help), placed on the hole clicked as now, and undone in one step. The
+      Simulate workspace's Add buttons are the same menus; in a sidecar, tagging a body keeps
+      its own controls
+
+Checks: every entry of every menu, in both layouts, adds an item whose design reads and
+traces (a test over the whole list); the focal length asked for is the one the paraxial trace
+gives, to 1e-6; a category remembers its last type; the window tests press the menus.
+
 ## Order
 
-M21a and M21b first, then c, d, e, f, g, each one pull request; h grows with each (its
-curve view with a, its elements with b). The smallest useful release is a to d:
+M21a and M21b first, then i (it makes everything after it easier to try; its
+camera follows with d), then c, d, e, f, g, each one pull request; h grows with each (its
+curve view with a, the cube's handles with i). The smallest useful release is a to d:
 measured filters, a cube and the spectrum at the sample. Largest unknowns: the emitters
 for both microscopes in f, and the size of `combinations` in g.
 
@@ -351,7 +411,7 @@ web tools are not used for reference values (AGENTS.md, clean-room).
       single cavity: the index from its move at 10°, the peak at 5°, 15° and 20° predicted to
       2 × 10⁻⁴ of the wavelength); the polarisation bounds hold for a quarter-wave mirror's
       own s and p at 45°
-- [ ] b: a cube reflects R and transmits T (1 − R) per face as by hand; `[[cube]]` equals
+- [x] b: a cube reflects R and transmits T (1 − R) per face as by hand; `[[cube]]` equals
       separate elements; the substrate's shift t sin θ (1 − cos θ / √(n² − sin² θ)); power
       conserved to 1e-9; every existing golden result unchanged
 - [ ] c: path folding against a trace at every grid wavelength, with dispersion: to 1e-9

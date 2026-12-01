@@ -45,6 +45,8 @@ pub fn placements(scene: &Scene) -> Value {
             entry["kind"] = json!(match e.kind {
                 ElementKind::Lens { .. } => "lens",
                 ElementKind::Mirror { .. } => "mirror",
+                ElementKind::Plate { splits: false, .. } => "filter",
+                ElementKind::Plate { splits: true, .. } => "beamsplitter",
                 ElementKind::Objective { .. } => "objective",
                 ElementKind::IdealLens { .. } => "ideal_lens",
                 ElementKind::Sample { .. } => "sample",
@@ -168,6 +170,9 @@ pub fn sidecar(scene: &Scene, layout: &Table, step_name: &str) -> String {
                 }
             }
             ElementKind::Mirror { .. } => out.push_str("kind = \"mirror\"\nreflect = [0, 0, 1]\n"),
+            ElementKind::Plate { .. } => out.push_str(
+                "kind = \"filter\"\n# its material and coating: from the layout, or a library part\n",
+            ),
             // Ideal objectives and samples are not CAD bodies: they stay in the layout.
             ElementKind::Objective { .. }
             | ElementKind::IdealLens { .. }

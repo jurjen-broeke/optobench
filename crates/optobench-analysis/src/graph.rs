@@ -1306,8 +1306,8 @@ pub fn spot(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Graph>
             .iter()
             .enumerate()
             .min_by(|a, b| {
-                let da = (a.1.frame.origin() - record.launched.position).length();
-                let db = (b.1.frame.origin() - record.launched.position).length();
+                let da = (a.1.frame.origin() - record.origin.position).length();
+                let db = (b.1.frame.origin() - record.origin.position).length();
                 da.total_cmp(&db)
             })
             .map_or(0, |(i, _)| i);

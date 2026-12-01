@@ -26,7 +26,7 @@ use optobench_surfaces::{Plane, Sphere, Surface};
 use optobench_trace::Coating;
 use optobench_trace::Ray;
 use optobench_trace::nonsequential::{
-    End, Face, Ledger, NonSequentialSystem, RayRecord, Region, Role, Shape,
+    Clear, End, Face, Ledger, NonSequentialSystem, RayRecord, Region, Role, Shape,
 };
 
 /// Why a scene is not valid.
@@ -128,6 +128,46 @@ pub fn lens_cardinal_points(
     system.cardinal_points(wavelength).ok().flatten()
 }
 
+/// A plate's outline, seen along its axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlateOutline {
+    /// Round.
+    Round {
+        /// Diameter (mm).
+        diameter: f64,
+    },
+    /// Rectangular.
+    Rectangular {
+        /// Along local x (mm).
+        width: f64,
+        /// Along local y (mm).
+        height: f64,
+    },
+}
+
+impl PlateOutline {
+    /// Half its extent along local x and y (mm).
+    pub fn half(&self) -> (f64, f64) {
+        match *self {
+            PlateOutline::Round { diameter } => (diameter / 2.0, diameter / 2.0),
+            PlateOutline::Rectangular { width, height } => (width / 2.0, height / 2.0),
+        }
+    }
+
+    /// Whether a clear aperture lies within it.
+    fn holds(&self, clear: &Clear) -> bool {
+        let (a, b) = match *clear {
+            Clear::Round { radius } => (radius, radius),
+            Clear::Ellipse {
+                half_width,
+                half_height,
+            } => (half_width, half_height),
+        };
+        let (w, h) = self.half();
+        a > 0.0 && b > 0.0 && a <= w && b <= h
+    }
+}
+
 /// What an element is.
 #[derive(Debug, Clone)]
 pub enum ElementKind {
@@ -146,6 +186,24 @@ pub enum ElementKind {
         /// N coatings, one per surface; stacks listed from the air side (for a surface
         /// between two glasses, from the side of the earlier one).
         coatings: Vec<Coating>,
+    },
+    /// A flat plate: a filter or a beamsplitter (M21b). The frame's origin is on its first
+    /// face, which carries the coating; the plate reaches along +z from there.
+    Plate {
+        /// Its outline.
+        outline: PlateOutline,
+        /// The clear aperture of both faces.
+        clear: Clear,
+        /// Thickness (mm).
+        thickness: f64,
+        /// The substrate.
+        material: Medium,
+        /// Of the first and the second face; stacks listed from the air side.
+        coatings: [Coating; 2],
+        /// A beamsplitter: what its first face reflects is a main path too.
+        splits: bool,
+        /// What the design did not give and was assumed, in words.
+        assumed: Vec<String>,
     },
     /// A mirror, reflecting on both sides.
     Mirror {
@@ -408,6 +466,45 @@ pub enum ProxyKind {
         /// the power through it holds still between them.
         edge: f64,
     },
+    /// A box of thin walls around the frame's origin, with round openings on its axes: a
+    /// filter cube's housing (M21b).
+    Housing {
+        /// Where the walls across −x, −y and −z are: distances from the origin (mm).
+        low: [f64; 3],
+        /// Where the walls across +x, +y and +z are (mm).
+        high: [f64; 3],
+        /// Diameters of the openings in the walls −x, +x, −y, +y, −z, +z (mm; 0: closed).
+        openings: [f64; 6],
+    },
+}
+
+/// The frame and region of each wall of a housing, in its own frame.
+pub fn housing_walls(low: [f64; 3], high: [f64; 3], openings: [f64; 6]) -> Vec<(Frame, Region)> {
+    let unit = [Vec3::X, Vec3::Y, Vec3::Z];
+    let mut out = Vec::with_capacity(6);
+    for k in 0..3 {
+        // The wall's own x is the next axis, its y the one after (turned on the − side).
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        for (side, at) in [(-1.0, low[k]), (1.0, high[k])] {
+            let y = if side > 0.0 {
+                (-low[j], high[j])
+            } else {
+                (-high[j], low[j])
+            };
+            let normal = unit[k] * side;
+            if let Some(frame) = Frame::new(normal * at, normal, unit[i]) {
+                out.push((
+                    frame,
+                    Region::Wall {
+                        x: (-low[i], high[i]),
+                        y,
+                        hole_radius: openings[out.len()] / 2.0,
+                    },
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// A mechanical proxy.
@@ -735,7 +832,10 @@ impl Scene {
                                 } else {
                                     coatings[i].clone()
                                 },
-                                clear_radius: Some(clear_aperture / 2.0),
+                                clear: Some(Clear::Round {
+                                    radius: clear_aperture / 2.0,
+                                }),
+                                splits: false,
                             },
                             negative_medium: media[i],
                             positive_medium: media[i + 1],
@@ -904,13 +1004,105 @@ impl Scene {
                             },
                             role: Role::Refract {
                                 coating: Coating::Uncoated,
-                                clear_radius: None,
+                                clear: None,
+                                splits: false,
                             },
                             negative_medium: media[i],
                             positive_medium: media[i + 1],
                             owner,
                         });
                         z += layers.get(i).map_or(0.0, |(t, _)| *t);
+                    }
+                }
+                ElementKind::Plate {
+                    outline,
+                    clear,
+                    thickness,
+                    material,
+                    coatings,
+                    splits,
+                    ..
+                } => {
+                    let id = &element.id;
+                    if !(*thickness > 0.0 && thickness.is_finite()) {
+                        return Err(invalid(format!("plate `{id}`: no thickness")));
+                    }
+                    if !outline.holds(clear) {
+                        return Err(invalid(format!(
+                            "plate `{id}`: its clear aperture must be positive and within its outline"
+                        )));
+                    }
+                    let inside = system.add_medium(material.clone());
+                    let region = match *outline {
+                        PlateOutline::Round { diameter } => Region::Disk {
+                            radius: diameter / 2.0,
+                        },
+                        PlateOutline::Rectangular { width, height } => Region::Rectangle {
+                            half_width: width / 2.0,
+                            half_height: height / 2.0,
+                        },
+                    };
+                    let plane: Arc<dyn Surface> = Arc::new(Plane);
+                    let at = |p: Vec3| transform * optobench_math::Transform::from_translation(p);
+                    let faces = [(0.0, air, inside), (*thickness, inside, air)];
+                    for (k, (z, before, after)) in faces.into_iter().enumerate() {
+                        system.faces.push(Face {
+                            shape: Shape::Profile(plane.clone()),
+                            placement: at(Vec3::new(0.0, 0.0, z)),
+                            region,
+                            role: Role::Refract {
+                                coating: if k == 0 {
+                                    coatings[0].turned()
+                                } else {
+                                    coatings[1].clone()
+                                },
+                                clear: Some(*clear),
+                                splits: *splits && k == 0,
+                            },
+                            negative_medium: before,
+                            positive_medium: after,
+                            owner,
+                        });
+                    }
+                    let absorber = |shape, placement, region| Face {
+                        shape,
+                        placement,
+                        region,
+                        role: Role::Absorber,
+                        negative_medium: air,
+                        positive_medium: air,
+                        owner,
+                    };
+                    match *outline {
+                        PlateOutline::Round { diameter } => system.faces.push(absorber(
+                            Shape::Cylinder {
+                                radius: diameter / 2.0,
+                                length: *thickness,
+                            },
+                            transform,
+                            region,
+                        )),
+                        PlateOutline::Rectangular { .. } => {
+                            let (w, h) = outline.half();
+                            let middle = Vec3::new(0.0, 0.0, thickness / 2.0);
+                            for (normal, reach, across, half) in [
+                                (Vec3::X, w, Vec3::Y, h),
+                                (-Vec3::X, w, Vec3::Y, h),
+                                (Vec3::Y, h, Vec3::X, w),
+                                (-Vec3::Y, h, Vec3::X, w),
+                            ] {
+                                let frame = Frame::new(middle + normal * reach, normal, across)
+                                    .ok_or_else(|| invalid(format!("plate `{id}`: degenerate")))?;
+                                system.faces.push(absorber(
+                                    Shape::Profile(plane.clone()),
+                                    transform * frame.transform(),
+                                    Region::Rectangle {
+                                        half_width: half,
+                                        half_height: thickness / 2.0,
+                                    },
+                                ));
+                            }
+                        }
                     }
                 }
                 ElementKind::Mirror {
@@ -977,7 +1169,37 @@ impl Scene {
         for (index, proxy) in self.proxies.iter().enumerate() {
             let owner = owners.len();
             owners.push(Owner::Proxy(index));
+            if let ProxyKind::Housing {
+                low,
+                high,
+                openings,
+            } = proxy.kind
+            {
+                if low
+                    .iter()
+                    .chain(&high)
+                    .any(|d| !(*d > 0.0 && d.is_finite()))
+                {
+                    return Err(invalid(format!(
+                        "housing `{}`: every wall lies away from its centre",
+                        proxy.id
+                    )));
+                }
+                for (frame, region) in housing_walls(low, high, openings) {
+                    system.faces.push(Face {
+                        shape: Shape::Profile(Arc::new(Plane)),
+                        placement: proxy.frame.transform() * frame.transform(),
+                        region,
+                        role: Role::Absorber,
+                        negative_medium: air,
+                        positive_medium: air,
+                        owner,
+                    });
+                }
+                continue;
+            }
             let (shape, region) = match proxy.kind {
+                ProxyKind::Housing { .. } => continue,
                 ProxyKind::Tube {
                     inner_diameter,
                     length,
@@ -1072,7 +1294,8 @@ impl Scene {
                             .find(|(k, _)| *k == face_index)
                             .map_or(coating, |(_, c)| c)
                             .clone(),
-                        clear_radius: None,
+                        clear: None,
+                        splits: false,
                     },
                     SolidRole::Lens { .. } => Role::Absorber,
                     SolidRole::Mirror { reflecting } if reflecting.contains(&face_index) => {
@@ -1093,6 +1316,7 @@ impl Scene {
         }
         let total: f64 = self.sources.iter().map(|s| s.power).sum();
         system.split_cutoff = self.split_cutoff.map(|fraction| fraction * total);
+        system.branch_cutoff = DEFAULT_SPLIT_CUTOFF * total;
         system.threads = self.threads;
         system.build_index();
         Ok(Built {
@@ -1337,6 +1561,7 @@ impl Scene {
             }
         }
         let footprints = self.footprints(built, &records);
+        let curves = self.curve_uses(built, &records);
         let layers = built
             .sample_media
             .iter()
@@ -1363,7 +1588,40 @@ impl Scene {
             clipping,
             footprints,
             layers,
+            curves,
         }
+    }
+}
+
+/// How light met a face with an R/T curve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveUse {
+    /// The id of the element the face belongs to.
+    pub id: String,
+    /// The curve's name, if known.
+    pub curve: Option<String>,
+    /// The wavelengths it covers (µm).
+    pub range: (f64, f64),
+    /// Light of wavelengths outside the range, stopped there (W).
+    pub outside_power: f64,
+    /// Those wavelengths, least and greatest (µm); `None`: none.
+    pub outside: Option<(f64, f64)>,
+    /// The least and greatest angle of incidence (in air, radians) of the light it met
+    /// inside its range; `None`: none.
+    pub incidence: Option<(f64, f64)>,
+    /// The angle of incidence the curve is for (radians), if known.
+    pub angle: Option<f64>,
+    /// Whether it moves with the angle (it has an effective index).
+    pub moves: bool,
+}
+
+impl CurveUse {
+    /// How far from its own angle light met it (radians), where it does not move with the
+    /// angle and its angle is known.
+    pub fn off_angle(&self) -> Option<f64> {
+        let (low, high) = self.incidence.filter(|_| !self.moves)?;
+        let own = self.angle?;
+        Some((own - low).abs().max((high - own).abs()))
     }
 }
 
@@ -1410,6 +1668,55 @@ pub struct Footprint {
 type FootprintHits = (Vec<(Vec3, f64, usize)>, Option<usize>);
 
 impl Scene {
+    /// How light met each face with an R/T curve.
+    fn curve_uses(&self, built: &Built, records: &[RayRecord]) -> Vec<CurveUse> {
+        let mut uses: std::collections::BTreeMap<usize, CurveUse> = Default::default();
+        let mut entry = |face: usize, add: &dyn Fn(&mut CurveUse)| {
+            let f = &built.system.faces[face];
+            let Role::Refract {
+                coating: Coating::Curve(curve),
+                ..
+            } = &f.role
+            else {
+                return;
+            };
+            let known = uses.entry(face).or_insert_with(|| CurveUse {
+                id: match built.owners[f.owner] {
+                    Owner::Element(i) => self.elements[i].id.clone(),
+                    Owner::Proxy(i) => self.proxies[i].id.clone(),
+                    Owner::Detector(i) => self.detectors[i].id.clone(),
+                    Owner::Solid(i) => self.solids[i].id.clone(),
+                },
+                curve: curve.name().map(str::to_owned),
+                range: curve.range(),
+                outside_power: 0.0,
+                outside: None,
+                incidence: None,
+                angle: curve.angle(),
+                moves: curve.angle_shift().is_some(),
+            });
+            add(known);
+        };
+        let widen = |range: &mut Option<(f64, f64)>, x: f64| {
+            *range = Some(range.map_or((x, x), |(l, h)| (l.min(x), h.max(x))));
+        };
+        for record in records {
+            // Ghosts meet curves at any angle; the warning is about the beam.
+            let beam = record.generation == 0;
+            for &(face, invariant) in record.curve_incidences.iter().filter(|_| beam) {
+                let angle = invariant.min(1.0).asin();
+                entry(face, &|u| widen(&mut u.incidence, angle));
+            }
+            if let End::OutsideCurve { face } = record.end {
+                entry(face, &|u| {
+                    u.outside_power += record.ray.power;
+                    widen(&mut u.outside, record.ray.wavelength);
+                });
+            }
+        }
+        uses.into_values().collect()
+    }
+
     /// Footprints on every optical element that light reached, in scene order.
     fn footprints(&self, built: &Built, records: &[RayRecord]) -> Vec<Footprint> {
         // Key: element index for inline elements, then tagged solids by element id.
@@ -1483,6 +1790,8 @@ impl Scene {
                         ElementKind::Lens { clear_aperture, .. }
                         | ElementKind::Mirror { clear_aperture, .. } => clear_aperture / 2.0,
                         ElementKind::Objective { objective, .. } => objective.pupil_radius(),
+                        // A fraction of its ellipse, worked out below.
+                        ElementKind::Plate { .. } => 1.0,
                         ElementKind::IdealLens { diameter, .. } => diameter / 2.0,
                         ElementKind::Sample { diameter, .. } => diameter / 2.0,
                     };
@@ -1490,6 +1799,17 @@ impl Scene {
                     let reach = points
                         .iter()
                         .map(|(p, _, _)| {
+                            if let ElementKind::Plate { clear, .. } = &e.kind {
+                                let q = e.frame.to_local_point(*p);
+                                let (a, b) = match *clear {
+                                    Clear::Round { radius } => (radius, radius),
+                                    Clear::Ellipse {
+                                        half_width,
+                                        half_height,
+                                    } => (half_width, half_height),
+                                };
+                                return (q.x / a).hypot(q.y / b);
+                            }
                             let d = *p - e.frame.origin();
                             (d - axis * d.dot(axis)).length()
                         })
@@ -1739,6 +2059,8 @@ pub struct SceneTrace {
     pub footprints: Vec<Footprint>,
     /// Per part of each sample: what the direct light left there.
     pub layers: Vec<LayerAccount>,
+    /// Per face with an R/T curve that light met, in scene order.
+    pub curves: Vec<CurveUse>,
 }
 
 #[cfg(test)]

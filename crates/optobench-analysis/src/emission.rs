@@ -224,7 +224,7 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
     for record in &trace.records {
         let wavelength = record.launched.wavelength;
         let of = |watts: f64| Amount::of(watts, wavelength);
-        if record.generation == 0 {
+        if !record.child {
             traced.add(of(record.launched.power));
         }
         // An objective passed backwards: its front face twice in a row.
@@ -287,7 +287,9 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
                 items[k].clipped.add(of(remaining));
             }
             End::Escaped => ends.escaped.add(of(remaining)),
-            End::Stopped | End::MaterialUndefined { .. } => ends.stopped.add(of(remaining)),
+            End::Stopped | End::OutsideCurve { .. } | End::MaterialUndefined { .. } => {
+                ends.stopped.add(of(remaining))
+            }
         }
     }
     let booked = [

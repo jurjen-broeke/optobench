@@ -8,6 +8,7 @@
 //!   { material = "mgf2", quarter_wave_um = 0.55 },   # λ/(4n) at 0.55 µm
 //!   { material = 2.1, thickness_nm = 120 },          # names or indices
 //! ] }
+//! coating = { reflectance = 0.5 }            # the same everywhere (transmittance: the rest, or given)
 //! coatings = [ { curve = "mvf52a" }, "ideal" ]   # surface by surface, instead of `coating`
 //! ```
 
@@ -41,7 +42,14 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
         Value::String(s) if s == "uncoated" => Ok(CoatingSpec::Uncoated),
         Value::String(s) if s == "ideal" => Ok(CoatingSpec::Ideal),
         Value::Table(table) => {
-            check_keys(table, &["curve", "layers"], context)?;
+            check_keys(
+                table,
+                &["curve", "layers", "reflectance", "transmittance"],
+                context,
+            )?;
+            if table.contains_key("reflectance") || table.contains_key("transmittance") {
+                return constant(table, context);
+            }
             match (table.get("curve"), table.get("layers")) {
                 (Some(Value::String(name)), None) => Ok(CoatingSpec::Curve(name.clone())),
                 (None, Some(Value::Array(layers))) if !layers.is_empty() => layers
@@ -54,6 +62,45 @@ pub fn parse(value: &Value, context: &str) -> Result<CoatingSpec, FileError> {
         }
         _ => Err(unknown()),
     }
+}
+
+/// A constant `reflectance` and `transmittance`, each 0 to 1 and together at most 1; with
+/// one of them the other is what is left (nothing absorbed).
+fn constant(table: &toml::Table, context: &str) -> Result<CoatingSpec, FileError> {
+    let wrong = || {
+        error(format!(
+            "{context}: `reflectance` and `transmittance` are numbers from 0 to 1, together at most 1"
+        ))
+    };
+    if table.contains_key("curve") || table.contains_key("layers") {
+        return Err(error(format!(
+            "{context}: give `reflectance` and `transmittance`, or a curve or layers, not both"
+        )));
+    }
+    let number = |key: &str| {
+        table
+            .get(key)
+            .map(|v| {
+                v.as_float()
+                    .or_else(|| v.as_integer().map(|i| i as f64))
+                    .filter(|x| (0.0..=1.0).contains(x))
+                    .ok_or_else(wrong)
+            })
+            .transpose()
+    };
+    let (reflectance, transmittance) = match (number("reflectance")?, number("transmittance")?) {
+        (Some(r), Some(t)) => (r, t),
+        (Some(r), None) => (r, 1.0 - r),
+        (None, Some(t)) => (1.0 - t, t),
+        (None, None) => return Err(wrong()),
+    };
+    if reflectance + transmittance > 1.0 + 1e-12 {
+        return Err(wrong());
+    }
+    Ok(CoatingSpec::Constant {
+        reflectance,
+        transmittance,
+    })
 }
 
 fn layer_spec(value: &Value, context: &str) -> Result<LayerSpec, FileError> {
@@ -133,7 +180,14 @@ pub fn resolve(
     Ok(match spec {
         CoatingSpec::Uncoated => Coating::Uncoated,
         CoatingSpec::Ideal => Coating::Ideal,
-        CoatingSpec::Curve(name) => Coating::Curve(Arc::new(curves(name)?)),
+        CoatingSpec::Constant {
+            reflectance,
+            transmittance,
+        } => Coating::Constant {
+            reflectance: *reflectance,
+            transmittance: *transmittance,
+        },
+        CoatingSpec::Curve(name) => Coating::Curve(Arc::new(curves(name)?.named(name.as_str()))),
         CoatingSpec::Layers(layers) => Coating::Stack(Arc::new(ThinFilm {
             layers: layers
                 .iter()

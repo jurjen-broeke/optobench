@@ -11,6 +11,7 @@
 //!   interpolated in optical density (see [`CoatingCurve::at`]). Taken as independent of
 //!   the angle of incidence, which holds near the angle the curve is for, unless it has an
 //!   effective index ([`CoatingCurve::with_angle_shift`]).
+//! - [`Coating::Constant`]: the same R and T everywhere.
 //!
 //! In every case reflectance + transmittance + absorptance = 1.
 
@@ -46,6 +47,10 @@ pub struct CoatingCurve {
     points: Vec<(f64, f64, f64)>,
     /// How it moves with the angle of incidence, if it does.
     shift: Option<AngleShift>,
+    /// The name it goes by in the library, for warnings.
+    name: Option<String>,
+    /// The angle of incidence in air it is for (radians), where its table says.
+    angle: Option<f64>,
 }
 
 /// How a curve moves with the angle of incidence: the curve known at one angle, and the
@@ -118,7 +123,32 @@ impl CoatingCurve {
         Ok(Self {
             points,
             shift: None,
+            name: None,
+            angle: None,
         })
+    }
+
+    /// The same curve, known by a name (in warnings).
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Its name, if it has one.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The same curve, measured or designed at an angle of incidence in air (radians); it
+    /// does not move with the angle for that ([`Self::with_angle_shift`]).
+    pub fn for_angle(mut self, angle: f64) -> Self {
+        self.angle = Some(angle);
+        self
+    }
+
+    /// The angle of incidence in air it is for (radians), if known.
+    pub fn angle(&self) -> Option<f64> {
+        self.shift.map(|s| s.angle).or(self.angle)
     }
 
     /// The same curve, moving with the angle of incidence.
@@ -178,6 +208,7 @@ impl CoatingCurve {
             .collect::<Option<Vec<_>>>()?;
         let mut average = Self::new(points).ok()?;
         average.shift = s.shift;
+        average.angle = s.angle.filter(|a| p.angle == Some(*a));
         Some(average)
     }
 
@@ -262,6 +293,14 @@ pub enum Coating {
     Stack(Arc<ThinFilm>),
     /// A measured R/T curve.
     Curve(Arc<CoatingCurve>),
+    /// The same R and T at every wavelength and angle: a neutral beamsplitter as its data
+    /// sheet gives it. R + T ≤ 1.
+    Constant {
+        /// Reflected fraction.
+        reflectance: f64,
+        /// Transmitted fraction.
+        transmittance: f64,
+    },
 }
 
 impl PartialEq for Coating {
@@ -270,6 +309,16 @@ impl PartialEq for Coating {
             (Coating::Uncoated, Coating::Uncoated) | (Coating::Ideal, Coating::Ideal) => true,
             (Coating::Stack(a), Coating::Stack(b)) => Arc::ptr_eq(a, b),
             (Coating::Curve(a), Coating::Curve(b)) => Arc::ptr_eq(a, b),
+            (
+                Coating::Constant {
+                    reflectance: r1,
+                    transmittance: t1,
+                },
+                Coating::Constant {
+                    reflectance: r2,
+                    transmittance: t2,
+                },
+            ) => r1 == r2 && t1 == t2,
             _ => false,
         }
     }
@@ -388,6 +437,13 @@ impl Coating {
                     transmittance: t,
                 }
             }
+            Coating::Constant {
+                reflectance,
+                transmittance,
+            } => Response {
+                reflectance: *reflectance,
+                transmittance: *transmittance,
+            },
             Coating::Stack(film) => {
                 let mut layers = film
                     .layers

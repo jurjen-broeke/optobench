@@ -76,6 +76,30 @@ pub fn wireframe(built: &Built, max_points: usize) -> Vec<(Owner, Vec<Vec<Vec3>>
                         hole_radius,
                         Some((half_size, half_size)),
                     ),
+                    Region::Wall { x, y, hole_radius } => {
+                        // A flat wall: its edge, not centred, and its opening.
+                        let corners = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)];
+                        let pick =
+                            |(low, high): (f64, f64), k: i32| if k == 0 { low } else { high };
+                        let mut wall = vec![
+                            corners
+                                .iter()
+                                .map(|&(i, j)| to_scene(Vec3::new(pick(x, i), pick(y, j), 0.0)))
+                                .collect::<Vec<_>>(),
+                        ];
+                        if hole_radius > 0.0 {
+                            wall.push(
+                                circle(hole_radius, |_| Some(0.0))
+                                    .into_iter()
+                                    .map(to_scene)
+                                    .collect(),
+                            );
+                        }
+                        if let Some(item) = items.get_mut(face.owner) {
+                            item.1.extend(wall);
+                        }
+                        continue;
+                    }
                 };
                 let mut lines = Vec::new();
                 match square {

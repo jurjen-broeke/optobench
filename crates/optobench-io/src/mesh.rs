@@ -86,6 +86,18 @@ fn profile(surface: &dyn optobench_surfaces::Surface, region: Region) -> Mesh {
             })
             .filter(|row| row.len() == ACROSS + 1)
             .collect(),
+        Region::Wall { x, y, .. } => {
+            let n = 2 * ACROSS;
+            let on = |(low, high): (f64, f64), k: usize| low + (high - low) * k as f64 / n as f64;
+            (0..=n)
+                .map(|i| {
+                    (0..=n)
+                        .filter_map(|j| point(on(x, j), on(y, i)))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|row| row.len() == n + 1)
+                .collect()
+        }
         Region::SquareWithHole { half_size, .. } => {
             let n = 2 * ACROSS;
             (0..=n)

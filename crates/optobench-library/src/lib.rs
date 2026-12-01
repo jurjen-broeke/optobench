@@ -37,6 +37,8 @@ pub enum PartType {
     Mirror,
     /// A mount that holds an optic and moves it: adjusters, no optics.
     Mount,
+    /// A filter cube's housing: what `[[cube]]` takes, no optics.
+    Cube,
 }
 
 impl PartType {
@@ -47,6 +49,7 @@ impl PartType {
             PartType::Filter => "filter",
             PartType::Mirror => "mirror",
             PartType::Mount => "mount",
+            PartType::Cube => "cube",
         }
     }
 
@@ -55,9 +58,9 @@ impl PartType {
         matches!(self, PartType::Lens | PartType::Filter)
     }
 
-    /// Whether it is an optic (not a mount).
+    /// Whether it is an optic (not a mount or a cube's housing).
     pub fn is_optic(self) -> bool {
-        !matches!(self, PartType::Mount)
+        !matches!(self, PartType::Mount | PartType::Cube)
     }
 }
 
@@ -134,6 +137,68 @@ pub enum CoatingSpec {
     Curve(String),
     /// A thin-film stack, outer side first.
     Layers(Vec<LayerSpec>),
+    /// The same reflectance and transmittance everywhere.
+    Constant {
+        /// Reflected fraction.
+        reflectance: f64,
+        /// Transmitted fraction.
+        transmittance: f64,
+    },
+}
+
+impl CoatingSpec {
+    /// Whether it states what a whole flat part does (a measured curve, or constant values),
+    /// so that the part's other face adds nothing.
+    pub fn covers_part(&self) -> bool {
+        matches!(self, CoatingSpec::Curve(_) | CoatingSpec::Constant { .. })
+    }
+}
+
+/// A filter cube's housing and seats, from its drawing or STEP file (M21b). Its optical
+/// axes cross at the centre of a square footprint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CubeShape {
+    /// Side of the square footprint, across the ports (mm).
+    pub side: f64,
+    /// Height (mm).
+    pub height: f64,
+    /// Height of the optical axes above the base (mm).
+    pub axis_height: f64,
+    /// Diameter of the port openings (mm).
+    pub port_diameter: f64,
+    /// From the axes' crossing to the exciter's nearer face (mm).
+    pub exciter_seat: f64,
+    /// From the axes' crossing to the emitter's nearer face (mm).
+    pub emitter_seat: f64,
+    /// Tilt of the emission seat, against reflections (degrees).
+    pub emission_tilt: f64,
+}
+
+impl CubeShape {
+    /// Checks the sizes.
+    pub fn check(&self) -> Result<(), String> {
+        let lengths = [
+            self.side,
+            self.height,
+            self.axis_height,
+            self.port_diameter,
+            self.exciter_seat,
+            self.emitter_seat,
+        ];
+        if lengths.iter().any(|l| !(*l > 0.0 && l.is_finite())) {
+            return Err("a cube's lengths must be positive".into());
+        }
+        if self.axis_height >= self.height {
+            return Err("a cube's axes lie below its top".into());
+        }
+        if self.port_diameter > self.side {
+            return Err("a cube's ports fit its sides".into());
+        }
+        if self.emission_tilt.is_nan() || self.emission_tilt.abs() >= 45.0 {
+            return Err("an emission seat's tilt is below 45°".into());
+        }
+        Ok(())
+    }
 }
 
 /// How a mount's adjuster moves what it holds.
@@ -256,6 +321,8 @@ pub struct Part {
     pub products: Vec<String>,
     /// A mount's adjusters (empty for optics).
     pub adjusters: Vec<Adjuster>,
+    /// A cube's housing (`None` for anything else).
+    pub cube: Option<CubeShape>,
 }
 
 impl Part {
@@ -293,6 +360,12 @@ impl Part {
         if self.part_type == PartType::Mount {
             return self.check_mount();
         }
+        if self.part_type == PartType::Cube {
+            return self
+                .cube
+                .ok_or_else(|| "a cube has its sizes".to_owned())
+                .and_then(|c| c.check());
+        }
         if !self.adjusters.is_empty() {
             return Err("only a mount has adjusters".into());
         }
@@ -326,7 +399,7 @@ impl Part {
                     return Err("a mirror has at most one substrate thickness and glass".into());
                 }
             }
-            PartType::Mount => unreachable!("checked above"),
+            PartType::Mount | PartType::Cube => unreachable!("checked above"),
         }
         if self.thickness.iter().any(|t| !(*t > 0.0 && t.is_finite())) {
             return Err("thicknesses must be positive".into());
@@ -394,8 +467,8 @@ impl Part {
             return self.coatings.clone();
         }
         match &self.coating {
-            Some(curve @ CoatingSpec::Curve(_)) if self.part_type == PartType::Filter => {
-                core::iter::once(curve.clone())
+            Some(whole) if self.part_type == PartType::Filter && whole.covers_part() => {
+                core::iter::once(whole.clone())
                     .chain(core::iter::repeat_n(
                         CoatingSpec::Ideal,
                         n.saturating_sub(1),

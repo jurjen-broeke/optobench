@@ -96,6 +96,16 @@ impl PlanarLayout {
         )))
     }
 
+    /// The frame of a beamsplitter at `at` that turns the light it reflects by `angle`
+    /// degrees (the sense of folds): +z along its normal, away from the arriving light.
+    pub fn reflecting_frame(&self, at: f64, angle: f64) -> Result<Frame, SceneError> {
+        let (point, incoming) = self.point(at)?;
+        let normal = incoming - Self::turn(incoming, angle);
+        frame_along(point, normal).ok_or(SceneError::Invalid(format!(
+            "a beamsplitter at {at} mm cannot turn light by {angle}°"
+        )))
+    }
+
     /// Whether a fold lies strictly between `from` and `to`.
     pub fn fold_between(&self, from: f64, to: f64) -> bool {
         let (low, high) = (from.min(to), from.max(to));

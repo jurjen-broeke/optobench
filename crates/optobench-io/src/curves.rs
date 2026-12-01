@@ -844,7 +844,10 @@ pub fn load(root: &Path, name: &str) -> Result<CoatingCurve, String> {
     };
     let wrong = |e: String| format!("{}: {e}", path.display());
     let table = read_table(&text, &options).map_err(wrong)?;
-    let curve = CoatingCurve::new(table.points).map_err(|e| wrong(format!("{e:?}")))?;
+    let mut curve = CoatingCurve::new(table.points).map_err(|e| wrong(format!("{e:?}")))?;
+    if let Some(angle) = record["angle_of_incidence_deg"].as_f64() {
+        curve = curve.for_angle(angle.to_radians());
+    }
     match shift_of(&record) {
         Some(shift) => curve
             .with_angle_shift(shift)

@@ -51,8 +51,8 @@ fn central<'a>(scene: &Scene, traced: &'a SceneTrace) -> Option<&'a RayRecord> {
         .filter(|r| r.generation == 0 && matches!(r.end, End::Detected { .. }))
         .min_by(|a, b| {
             let score = |r: &RayRecord| {
-                let offset = (r.launched.position - origin).cross(axis).length();
-                let angle = r.launched.direction.dot(axis).clamp(-1.0, 1.0).acos();
+                let offset = (r.origin.position - origin).cross(axis).length();
+                let angle = r.origin.direction.dot(axis).clamp(-1.0, 1.0).acos();
                 offset + 100.0 * angle
             };
             score(a).total_cmp(&score(b))
@@ -69,6 +69,16 @@ pub(crate) fn alignment(
 ) -> Option<Value> {
     let pitch = pitch(source)?;
     let ray = central(scene, traced)?;
+    // Split off at a beamsplitter: its whole way from the source.
+    let whole;
+    let ray = if ray.child {
+        whole = built
+            .system
+            .trace_reaching(ray.origin, |r| r.end == ray.end);
+        &whole
+    } else {
+        ray
+    };
     let n = ray.points.len();
     if n < 2 {
         return None;

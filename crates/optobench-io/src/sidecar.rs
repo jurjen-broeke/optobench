@@ -977,8 +977,9 @@ pub fn read_with_step(
             })?;
             if !part.part_type.is_optic() {
                 return Err(error(format!(
-                    "{}: part `{key}` is a mount; give it with `mount = \"{key}\"`",
-                    item.context
+                    "{}: part `{key}` is a {}, not an optic",
+                    item.context,
+                    part.part_type.as_str()
                 )));
             }
             if !part.part_type.transmits()
@@ -1072,7 +1073,9 @@ pub fn read_with_step(
                 // A filter's curve is the whole filter's response: on one of its two flat
                 // faces, the other ideal.
                 let specs = match (&spec, kind) {
-                    (CoatingSpec::Curve(_), "filter") => vec![spec.clone(), CoatingSpec::Ideal],
+                    (whole, "filter") if whole.covers_part() => {
+                        vec![spec.clone(), CoatingSpec::Ideal]
+                    }
                     _ => vec![spec.clone(); 2],
                 };
                 let resolved = resolve_coatings(&specs, lookups, &item.context)?;
@@ -1418,6 +1421,7 @@ mod tests {
             coatings: vec![],
             products: vec![],
             adjusters: Vec::new(),
+            cube: None,
         };
         let crown = body("crown", [(0.0, 40.0), (8.0, -25.0)], Vec3::Z);
         let flint = body("flint", [(8.0, -25.0), (10.5, -200.0)], -Vec3::Z);

@@ -159,7 +159,14 @@ pub struct PulsePath {
 
 /// Traces the chief ray of pulsed source `source` (an index into the scene's sources)
 /// from its origin along its axis, and adds up the dispersion on the way.
+///
+/// With beamsplitters, the branch that takes the most power to a detector.
 pub fn pulse_path(scene: &Scene, source: usize) -> Result<PulsePath, String> {
+    pulse_path_to(scene, source, None)
+}
+
+/// As [`pulse_path`], the branch that reaches `detector` if given.
+fn pulse_path_to(scene: &Scene, source: usize, wanted: Option<usize>) -> Result<PulsePath, String> {
     let src = scene.sources.get(source).ok_or("no such source")?;
     let pulse = src
         .pulse
@@ -174,7 +181,10 @@ pub fn pulse_path(scene: &Scene, source: usize) -> Result<PulsePath, String> {
     let [_, _, axis] = src.frame.axes();
     let ray = Ray::new(src.frame.origin(), axis, src.wavelength, src.power)
         .ok_or("a source axis of zero length")?;
-    let record = built.system.trace(ray);
+    let record = built.system.trace_reaching(
+        ray,
+        |r| matches!(r.end, End::Detected { detector, .. } if wanted.is_none_or(|w| w == detector)),
+    );
     let faces = &built.system.faces;
     let owner_of = |k: usize| built.owners[faces[record.faces[k]].owner];
     let mut total = pulse.prechirp;
@@ -220,6 +230,11 @@ pub fn pulse_path(scene: &Scene, source: usize) -> Result<PulsePath, String> {
         ),
         End::Escaped => "escaped".into(),
         End::Stopped => "stopped".into(),
+        End::OutsideCurve { face } => format!(
+            "stopped: {} µm is outside the curve of `{}`",
+            src.wavelength,
+            owner_id(scene, built.owners[faces[face].owner])
+        ),
         End::MaterialUndefined { error, .. } => format!("stopped: {error}"),
     };
     Ok(PulsePath {
@@ -382,9 +397,10 @@ pub fn excitation(
     // Where the focus is: the medium the chief ray reaches the detector in.
     let built = scene.build().map_err(|e| e.to_string())?;
     let [_, _, axis] = src.frame.axes();
-    let chief = built.system.trace(
+    let chief = built.system.trace_reaching(
         Ray::new(src.frame.origin(), axis, src.wavelength, src.power)
             .ok_or("a source axis of zero length")?,
+        |r| matches!(r.end, End::Detected { detector: d, .. } if d == detector),
     );
     let place = chief.media.last().and_then(|&m| {
         built
@@ -413,7 +429,7 @@ pub fn excitation(
     let molecules = molar.map(|m| m * AVOGADRO * 1e-6); // per mm³
 
     let pulse = match src.pulse {
-        Some(_) => Some(pulse_path(scene, source)?),
+        Some(_) => Some(pulse_path_to(scene, source, Some(detector))?),
         None => None,
     };
     let timing = match (src.pulse, &pulse) {
