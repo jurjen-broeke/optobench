@@ -45,7 +45,14 @@ impl Drafts {
 fn choices(table: &str, key: &str) -> Option<&'static [&'static str]> {
     match (table, key) {
         ("element", "kind") => Some(&["lens", "mirror", "filter", "beamsplitter"]),
-        ("source", "kind") => Some(&["collimated", "point", "gaussian"]),
+        ("source", "kind") => Some(&[
+            "collimated",
+            "gaussian",
+            "point",
+            "fiber",
+            "led",
+            "isotropic",
+        ]),
         ("merit", "kind") => Some(&[
             "focus",
             "centring",
@@ -571,6 +578,58 @@ pub fn element_kind(target: &Value, entry: &Value, kind: &str) -> Vec<Value> {
     ops
 }
 
+/// A source turned into another kind: its kind set, the old kind's own keys taken out and
+/// the new one's put in, as the Add controls start them (a diameter kept as a waist's and
+/// the other way).
+pub fn source_kind(target: &Value, entry: &Value, kind: &str) -> Vec<Value> {
+    const OWN: &[&str] = &[
+        "diameter",
+        "half_angle_deg",
+        "waist_diameter",
+        "m_squared",
+        "angle_rings",
+        "core_diameter",
+        "na",
+        "size",
+    ];
+    let new: &[(&str, f64)] = match kind {
+        "collimated" => &[("diameter", 4.0)],
+        "gaussian" => &[("waist_diameter", 1.0)],
+        "point" => &[("half_angle_deg", 5.0)],
+        "fiber" => &[("core_diameter", 0.05), ("na", 0.22)],
+        "led" => &[("size", 1.0)],
+        "isotropic" => &[("half_angle_deg", 30.0)],
+        _ => return Vec::new(),
+    };
+    if entry["kind"] == kind {
+        return Vec::new();
+    }
+    let op = |op: &str, key: &str, value: Option<Value>| {
+        let mut o = target.clone();
+        o["op"] = json!(op);
+        o["key"] = json!(key);
+        if let Some(v) = value {
+            o["value"] = v;
+        }
+        o
+    };
+    let mut ops = vec![op("set", "kind", Some(json!(kind)))];
+    for key in OWN {
+        if !entry[*key].is_null() {
+            ops.push(op("unset", key, None));
+        }
+    }
+    for (key, start) in new {
+        let kept = match *key {
+            "diameter" => entry["waist_diameter"].as_f64(),
+            "waist_diameter" => entry["diameter"].as_f64(),
+            _ => None,
+        };
+        ops.push(op("set", key, Some(json!(kept.unwrap_or(*start)))));
+    }
+    ops
+}
+
 /// A proxy turned into another kind: its kind set and the keys of the old kind replaced
 /// by the new one's (a plate's hole and size, a tube's bore and length; on a planar
 /// layout a plate's `at` and a tube's `from` and `to`), so the design still reads.
@@ -990,6 +1049,16 @@ pub fn entry(
                 if let Some(value) = field(ui, drafts, &path, table, &key, &entry[&key], context) {
                     if table == "element" && key == "kind" && !context.sidecar {
                         operations.extend(element_kind(
+                            &target,
+                            entry,
+                            value.as_str().unwrap_or(""),
+                        ));
+                        ui.label("");
+                        ui.end_row();
+                        continue;
+                    }
+                    if table == "source" && key == "kind" {
+                        operations.extend(source_kind(
                             &target,
                             entry,
                             value.as_str().unwrap_or(""),
@@ -1602,8 +1671,8 @@ fn lens_editor(
 
 /// The glasses an achromat starts from: a crown (nd 1.5168, Vd 64.17) and a dense flint
 /// (nd 1.6727, Vd 32.25), typical catalogue values.
-const DEFAULT_CROWN: (f64, f64) = (1.5168, 64.17);
-const DEFAULT_FLINT: (f64, f64) = (1.6727, 32.25);
+pub const DEFAULT_CROWN: (f64, f64) = (1.5168, 64.17);
+pub const DEFAULT_FLINT: (f64, f64) = (1.6727, 32.25);
 
 /// Writes an achromat of focal length `f` from two glasses, each (nd, Vd) with what to
 /// write as its material, and two thicknesses; its diameter kept where both glasses keep
@@ -2453,7 +2522,7 @@ pub fn backscatter_term(design: &Value, chosen: Option<&str>) -> Option<Vec<Valu
 
 /// The next free id with a prefix: `L1`, `L2`, …
 pub fn next_id(design: &Value, prefix: &str) -> String {
-    let used: Vec<&str> = ["element", "source", "detector", "proxy"]
+    let used: Vec<&str> = ["element", "source", "detector", "proxy", "cube"]
         .iter()
         .filter_map(|t| design[*t].as_array())
         .flatten()
@@ -2465,200 +2534,9 @@ pub fn next_id(design: &Value, prefix: &str) -> String {
         .unwrap_or_else(|| prefix.to_owned())
 }
 
-/// What a layout can have added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum New {
-    /// A biconvex singlet.
-    Lens,
-    /// A flat mirror.
-    Mirror,
-    /// A collimated beam.
-    Source,
-    /// A screen.
-    Detector,
-    /// An iris: a `plate` proxy with a round hole.
-    Iris,
-    /// A tube proxy.
-    Tube,
-}
-
 /// The height new items of a table layout get: the first source's, else 50 mm.
 pub fn new_height(design: &Value) -> f64 {
     design["source"][0]["height"].as_f64().unwrap_or(50.0)
-}
-
-/// An `add` operation for a new entry of a layout, placed after what is there: on a
-/// planar layout 50 mm further along the path, on a table layout two holes further
-/// along x at the source's height.
-pub fn add(design: &Value, new: New) -> Option<Value> {
-    add_at(design, new, None, None)
-}
-
-/// As [`add`], on a table layout on the hole given (column, row) when there is one; a
-/// lens from the parts library when `library` names it.
-pub fn add_at(
-    design: &Value,
-    new: New,
-    hole: Option<(i64, i64)>,
-    library: Option<&str>,
-) -> Option<Value> {
-    let planar = match design["layout"].as_str()? {
-        "planar" => true,
-        "table" => false,
-        _ => return None,
-    };
-    let all = || {
-        ["element", "source", "detector"]
-            .iter()
-            .filter_map(|t| design[*t].as_array())
-            .flatten()
-    };
-    let place: Vec<(String, Value)> = if planar {
-        let furthest = all()
-            .filter_map(|e| e["at"].as_f64())
-            .fold(f64::NEG_INFINITY, f64::max);
-        let at = if furthest.is_finite() {
-            furthest + 50.0
-        } else {
-            0.0
-        };
-        if new == New::Tube {
-            // A tube runs from `from` to `to` along the path.
-            vec![("from".into(), json!(at)), ("to".into(), json!(at + 50.0))]
-        } else {
-            vec![("at".into(), json!(at))]
-        }
-    } else {
-        let furthest = all().filter_map(|e| e["hole"][0].as_i64()).max();
-        let hole = hole.unwrap_or((furthest.map_or(0, |x| x + 2), 0));
-        vec![
-            ("hole".into(), json!([hole.0, hole.1])),
-            ("height".into(), json!(new_height(design))),
-        ]
-    };
-    let axis = |a: [i64; 3]| -> Vec<(String, Value)> {
-        if planar {
-            Vec::new()
-        } else {
-            vec![("axis".into(), json!(a))]
-        }
-    };
-    let (table, prefix, fields): (&str, &str, Vec<(String, Value)>) = match new {
-        New::Lens => (
-            "element",
-            "L",
-            [
-                vec![("kind".into(), json!("lens"))],
-                place,
-                axis([1, 0, 0]),
-                vec![
-                    (
-                        "surfaces".into(),
-                        json!([{ "radius": 50.0 }, { "radius": -50.0 }]),
-                    ),
-                    ("thickness".into(), json!([4.0])),
-                    ("material".into(), json!([1.5])),
-                    ("diameter".into(), json!(25.4)),
-                    ("clear_aperture".into(), json!(22.9)),
-                ],
-            ]
-            .concat(),
-        ),
-        New::Mirror => (
-            "element",
-            "M",
-            [
-                vec![("kind".into(), json!("mirror"))],
-                place,
-                if planar {
-                    vec![("fold".into(), json!(90.0))]
-                } else {
-                    axis([-1, 1, 0])
-                },
-                vec![
-                    ("diameter".into(), json!(25.4)),
-                    ("clear_aperture".into(), json!(22.9)),
-                ],
-            ]
-            .concat(),
-        ),
-        New::Source => (
-            "source",
-            "S",
-            [
-                vec![
-                    ("kind".into(), json!("collimated")),
-                    ("wavelength_um".into(), json!(0.55)),
-                    ("power_w".into(), json!(0.001)),
-                    ("diameter".into(), json!(4.0)),
-                ],
-                place,
-                axis([1, 0, 0]),
-            ]
-            .concat(),
-        ),
-        New::Detector => (
-            "detector",
-            "D",
-            [
-                place,
-                axis([1, 0, 0]),
-                vec![
-                    ("size".into(), json!([20, 20])),
-                    ("pixels".into(), json!([64, 64])),
-                ],
-            ]
-            .concat(),
-        ),
-        New::Iris => (
-            "proxy",
-            "I",
-            [
-                vec![
-                    ("kind".into(), json!("plate")),
-                    ("hole_diameter".into(), json!(5.0)),
-                    ("size".into(), json!(30.0)),
-                ],
-                place,
-                axis([1, 0, 0]),
-            ]
-            .concat(),
-        ),
-        New::Tube => (
-            "proxy",
-            "T",
-            [
-                vec![
-                    ("kind".into(), json!("tube")),
-                    ("inner_diameter".into(), json!(25.4)),
-                ],
-                place,
-                axis([1, 0, 0]),
-                if planar {
-                    Vec::new()
-                } else {
-                    vec![("length".into(), json!(50.0))]
-                },
-            ]
-            .concat(),
-        ),
-    };
-    // A library lens takes its kind, prescription, size and coating from its part.
-    let fields: Vec<(String, Value)> = match (new, library) {
-        (New::Lens, Some(key)) => [
-            vec![("library".to_owned(), json!(key))],
-            fields
-                .into_iter()
-                .filter(|(k, _)| matches!(k.as_str(), "at" | "hole" | "height" | "axis"))
-                .collect(),
-        ]
-        .concat(),
-        _ => fields,
-    };
-    let id = next_id(design, prefix);
-    let mut entry = vec![json!(["id", id])];
-    entry.extend(fields.into_iter().map(|(k, v)| json!([k, v])));
-    Some(json!({ "op": "add", "table": table, "entry": entry }))
 }
 
 /// Tags a CAD body as a lens or, with the normal of the face clicked (scene frame), a
@@ -2695,13 +2573,23 @@ pub fn tag(design: &Value, solid: &str, mirror_face: Option<(V3, [V3; 3])>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::add::{Filling, Piece, Type};
+
+    fn made(kind: Type, filling: &Filling) -> Piece {
+        crate::add::piece(kind, &crate::add::starting(kind), filling, &|_| None).expect("a piece")
+    }
+
+    /// The operation that adds an item of this type, its answers as they start.
+    fn added(design: &Value, kind: Type, hole: Option<(i64, i64)>) -> Value {
+        crate::add::operation(design, &made(kind, &Filling::Answers), hole).expect("an op")
+    }
 
     #[test]
     fn irises_and_tubes_are_added_and_turned_into_each_other() {
         let pairs = |op: &Value| op["entry"].as_array().expect("pairs").clone();
         // On a table: an iris is a plate on the hole clicked, facing along x.
         let table = json!({ "layout": "table", "source": [{ "id": "S1", "hole": [0, 0], "height": 75.0 }] });
-        let op = add_at(&table, New::Iris, Some((3, 0)), None).expect("an op");
+        let op = added(&table, Type::Iris, Some((3, 0)));
         assert_eq!(op["table"], "proxy");
         let entry = pairs(&op);
         for pair in [
@@ -2715,11 +2603,11 @@ mod tests {
             assert!(entry.contains(&pair), "{pair} in {entry:?}");
         }
         // A tube on a table has a length; on a planar layout it runs from, to.
-        let op = add_at(&table, New::Tube, Some((1, 0)), None).expect("an op");
+        let op = added(&table, Type::Tube, Some((1, 0)));
         assert!(pairs(&op).contains(&json!(["length", 50.0])));
         let planar = json!({ "layout": "planar", "source": [{ "id": "S1", "at": 0.0 }],
                              "detector": [{ "id": "D1", "at": 100.0 }] });
-        let entry = pairs(&add(&planar, New::Tube).expect("an op"));
+        let entry = pairs(&added(&planar, Type::Tube, None));
         assert!(entry.contains(&json!(["from", 150.0])) && entry.contains(&json!(["to", 200.0])));
         assert!(!entry.iter().any(|p| p[0] == "axis" || p[0] == "at"));
         // A planar tube made a plate: its bore and run replaced by a hole, size and `at`.
@@ -2934,7 +2822,7 @@ mod tests {
     fn new_entries_get_free_ids_and_places_after_the_rest() {
         let planar = json!({ "layout": "planar", "source": [{ "id": "S1", "at": 0.0 }],
                              "element": [{ "id": "L1", "at": 50.0 }, { "id": "M1", "at": 120.0 }] });
-        let op = add(&planar, New::Lens).expect("an op");
+        let op = added(&planar, Type::IdealLens, None);
         assert_eq!(op["table"], "element");
         assert_eq!(op["entry"][0], json!(["id", "L2"]));
         assert!(
@@ -2945,15 +2833,22 @@ mod tests {
         );
         let table = json!({ "layout": "table", "source": [{ "id": "S1", "hole": [0, 0], "height": 75.0 }],
                             "element": [{ "id": "M1", "hole": [4, 0] }] });
-        let op = add(&table, New::Detector).expect("an op");
+        let op = added(&table, Type::Screen, None);
         let entry = op["entry"].as_array().expect("pairs");
         assert!(entry.contains(&json!(["hole", [6, 0]])));
         assert!(entry.contains(&json!(["height", 75.0])));
         assert_eq!(entry[0], json!(["id", "D1"]));
         // A sidecar is not a layout.
-        assert!(add(&json!({ "kind": "sidecar" }), New::Lens).is_none());
+        assert!(
+            crate::add::operation(
+                &json!({ "kind": "sidecar" }),
+                &made(Type::Screen, &Filling::Answers),
+                None
+            )
+            .is_none()
+        );
         // Placed on a hole clicked.
-        let op = add_at(&table, New::Mirror, Some((3, -2)), None).expect("an op");
+        let op = added(&table, Type::FlatMirror, Some((3, -2)));
         assert!(
             op["entry"]
                 .as_array()
@@ -2961,7 +2856,12 @@ mod tests {
                 .contains(&json!(["hole", [3, -2]]))
         );
         // A library lens: its key, its place, nothing of its prescription.
-        let op = add_at(&table, New::Lens, Some((5, 0)), Some("example/AC-30")).expect("an op");
+        let op = crate::add::operation(
+            &table,
+            &made(Type::LibraryLens, &Filling::Part("example/AC-30".into())),
+            Some((5, 0)),
+        )
+        .expect("an op");
         let entry = op["entry"].as_array().expect("pairs");
         assert!(entry.contains(&json!(["library", "example/AC-30"])));
         assert!(entry.contains(&json!(["hole", [5, 0]])));

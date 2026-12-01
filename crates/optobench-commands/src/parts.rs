@@ -110,6 +110,14 @@ pub(crate) fn part_json(part: &Part, file: Option<&Path>) -> Value {
         }
         None => {}
     }
+    // The curve a filter's response is, by name.
+    if let Some(optobench_library::CoatingSpec::Curve(name)) = part
+        .coating
+        .as_ref()
+        .or_else(|| part.coatings.iter().find(|c| c.covers_part()))
+    {
+        value["curve"] = json!(name);
+    }
     if let Some(file) = file {
         value["file"] = json!(file.to_string_lossy());
     }

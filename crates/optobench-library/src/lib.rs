@@ -144,13 +144,25 @@ pub enum CoatingSpec {
         /// Transmitted fraction.
         transmittance: f64,
     },
+    /// An ideal filter from typed bands (marked as ideal in results).
+    Bands {
+        /// The wavelengths it passes, (from, to) in µm; 0 and infinity for no limit.
+        pass: Vec<(f64, f64)>,
+        /// Transmittance inside them.
+        inside: f64,
+        /// Optical density outside them.
+        blocking_od: f64,
+    },
 }
 
 impl CoatingSpec {
-    /// Whether it states what a whole flat part does (a measured curve, or constant values),
+    /// Whether it states what a whole flat part does (a curve, constant values, ideal bands),
     /// so that the part's other face adds nothing.
     pub fn covers_part(&self) -> bool {
-        matches!(self, CoatingSpec::Curve(_) | CoatingSpec::Constant { .. })
+        matches!(
+            self,
+            CoatingSpec::Curve(_) | CoatingSpec::Constant { .. } | CoatingSpec::Bands { .. }
+        )
     }
 }
 

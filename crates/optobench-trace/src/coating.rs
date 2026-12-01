@@ -12,6 +12,7 @@
 //!   the angle of incidence, which holds near the angle the curve is for, unless it has an
 //!   effective index ([`CoatingCurve::with_angle_shift`]).
 //! - [`Coating::Constant`]: the same R and T everywhere.
+//! - [`Coating::Bands`]: an ideal filter, from typed bands.
 //!
 //! In every case reflectance + transmittance + absorptance = 1.
 
@@ -301,6 +302,31 @@ pub enum Coating {
         /// Transmitted fraction.
         transmittance: f64,
     },
+    /// An ideal filter: typed bands, not a real part.
+    Bands(Arc<IdealBands>),
+}
+
+/// An ideal filter or dichroic: one transmittance inside its pass bands, another outside,
+/// the rest reflected, at every angle. Not a real part: what a user types to try a design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdealBands {
+    /// The wavelengths it passes, (from, to) in µm; 0 and infinity for no limit.
+    pub pass: Vec<(f64, f64)>,
+    /// Transmittance inside them.
+    pub inside: f64,
+    /// Transmittance outside them.
+    pub outside: f64,
+}
+
+impl IdealBands {
+    /// Its transmittance at a wavelength (µm).
+    pub fn transmittance(&self, wavelength: f64) -> f64 {
+        let passed = self
+            .pass
+            .iter()
+            .any(|(low, high)| wavelength >= *low && wavelength <= *high);
+        if passed { self.inside } else { self.outside }
+    }
 }
 
 impl PartialEq for Coating {
@@ -309,6 +335,7 @@ impl PartialEq for Coating {
             (Coating::Uncoated, Coating::Uncoated) | (Coating::Ideal, Coating::Ideal) => true,
             (Coating::Stack(a), Coating::Stack(b)) => Arc::ptr_eq(a, b),
             (Coating::Curve(a), Coating::Curve(b)) => Arc::ptr_eq(a, b),
+            (Coating::Bands(a), Coating::Bands(b)) => a == b,
             (
                 Coating::Constant {
                     reflectance: r1,
@@ -444,6 +471,13 @@ impl Coating {
                 reflectance: *reflectance,
                 transmittance: *transmittance,
             },
+            Coating::Bands(bands) => {
+                let t = bands.transmittance(incidence.wavelength);
+                Response {
+                    reflectance: 1.0 - t,
+                    transmittance: t,
+                }
+            }
             Coating::Stack(film) => {
                 let mut layers = film
                     .layers

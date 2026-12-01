@@ -932,6 +932,7 @@ fn design_json(source: &str) -> Value {
         "proxy": list("proxy"),
         "merit": list("merit"),
         "group": list("group"),
+        "cube": list("cube"),
         "table": table.get("table").and_then(|v| serde_json::to_value(v).ok()),
         "planar": table.get("planar").and_then(|v| serde_json::to_value(v).ok()),
     })

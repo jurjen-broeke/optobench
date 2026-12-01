@@ -26,6 +26,7 @@ mod fluence;
 mod fluorophores;
 mod graph;
 mod heating;
+mod ideal;
 mod irises;
 mod materials;
 mod moves;
@@ -444,7 +445,18 @@ impl Registry {
                 ));
             }
         };
-        (command.handler)(parameters)
+        let mut result = (command.handler)(parameters)?;
+        // A result that rests on an ideal filter says so, whatever the command.
+        if let (Some(path), Some(object)) = (
+            parameters.get("path").and_then(Value::as_str),
+            result.as_object_mut(),
+        ) {
+            let ideal = ideal::filters(path);
+            if !ideal.is_empty() {
+                object.insert("ideal_filters".into(), Value::from(ideal));
+            }
+        }
+        Ok(result)
     }
 }
 

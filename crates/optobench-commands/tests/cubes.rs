@@ -654,3 +654,62 @@ fn mistakes_are_named() {
         assert!(message.contains(why), "{more}: {message}");
     }
 }
+
+#[test]
+fn an_ideal_filter_does_what_is_typed_and_says_so() {
+    let data = Scratch::new("ideal");
+    let filter = |coating: &str| {
+        format!(
+            "[[element]]\nid = \"F\"\nkind = \"filter\"\ncoating = {coating}\nhole = [2, 0]\nheight = 75.0\naxis = [1, 0, 0]\n"
+        )
+    };
+    let band = "{ pass_um = [[0.5, 0.54]], transmittance = 0.95, blocking_od = 4 }";
+    for (wavelength, t) in [
+        (0.499, 1e-4),
+        (0.5, 0.95),
+        (0.52, 0.95),
+        (0.54, 0.95),
+        (0.541, 1e-4),
+    ] {
+        let r = data.trace(&(lamp(wavelength) + &filter(band)));
+        close(&detector(&r, "straight")["power_w"], t, 1e-12);
+        assert_eq!(r["ideal_filters"], json!(["F"]));
+    }
+    // Longpass, and a notch with the defaults: T 1, OD 6.
+    let r = data.trace(&(lamp(1.2) + &filter("{ pass_um = [[0.6, \"inf\"]] }")));
+    close(&detector(&r, "straight")["power_w"], 1.0, 1e-12);
+    let notch = "{ pass_um = [[0, 0.53], [0.54, \"inf\"]] }";
+    let r = data.trace(&(lamp(0.535) + &filter(notch)));
+    close(&detector(&r, "straight")["power_w"], 1e-6, 1e-15);
+    // An ideal dichroic in a cube; what it does not pass it reflects.
+    let cube = "[[cube]]\nid = \"GFP\"\nhole = [4, 0]\nheight = 75.0\naxis = [0, 0, 1]\n\
+        excitation_port = [-1, 0, 0]\nbeamsplitter = { coating = { pass_um = [[0.5, \"inf\"]], transmittance = 0.9 } }\n";
+    let r = data.trace(&(lamp(0.47) + cube));
+    close(&detector(&r, "sample")["direct_power_w"], 1.0 - 1e-6, 1e-12);
+    assert_eq!(r["ideal_filters"], json!(["GFP_beamsplitter"]));
+    // Other commands on the design say so too; a design without one does not.
+    let path = data.write("design.optobench", &(lamp(0.47) + cube));
+    let v = data.run("view", json!({ "path": path })).expect("seen");
+    assert_eq!(v["ideal_filters"], json!(["GFP_beamsplitter"]));
+    assert!(data.trace(&lamp(0.47)).get("ideal_filters").is_none());
+    for (coating, why) in [
+        ("{ pass_um = [] }", "pass_um"),
+        ("{ pass_um = [[0.6, 0.5]] }", "pass_um"),
+        ("{ pass_um = [[0.5, 0.6], [0.55, 0.7]] }", "pass_um"),
+        ("{ blocking_od = 4 }", "pass_um"),
+        (
+            "{ pass_um = [[0.5, 0.6]], transmittance = 1.2 }",
+            "transmittance",
+        ),
+        ("{ pass_um = [[0.5, 0.6]], curve = \"x\" }", "curve"),
+    ] {
+        let message = data.refused(&(lamp(0.47) + &filter(coating)));
+        assert!(message.contains(why), "{coating}: {message}");
+    }
+    // It is no library part.
+    let file = data.write("part.toml", "format = \"optobench/1\"\nkind = \"part\"\npart = \"I1\"\nvendor = \"Acme\"\nsource = \"made up\"\ntype = \"filter\"\ndiameter = 25\nthickness = [2]\nglass = [1.5]\ncoating = { pass_um = [[0.5, 0.54]] }\n");
+    assert!(
+        data.run("import-part", json!({ "path": file }))
+            .is_err_and(|e| e.contains("real one"))
+    );
+}
