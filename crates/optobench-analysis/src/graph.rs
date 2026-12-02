@@ -709,6 +709,137 @@ pub fn detector_spectrum(scene: &Scene, result: &optobench_scene::DetectorResult
     }
 }
 
+/// Everything of a design that acts by wavelength, over `range` (µm): the sources'
+/// spectra, the filters' and beamsplitters' T (or OD, with `density`), the detectors'
+/// quantum efficiencies, the fluorophores' excitation and emission and the actuators'
+/// action. Spectra are drawn relative to their greatest value; single lines are in the notes.
+pub fn design_spectra(scene: &Scene, range: (f64, f64), density: bool) -> Graph {
+    use optobench_trace::coating::Coating;
+    let mut series = Vec::new();
+    let mut notes = Vec::new();
+    let steps = 600;
+    let grid: Vec<f64> = (0..=steps)
+        .map(|k| range.0 + (range.1 - range.0) * f64::from(k) / f64::from(steps))
+        .collect();
+    let mut add = |label: String, f: &dyn Fn(f64) -> Option<f64>, relative: bool| {
+        let raw: Vec<(f64, f64)> = grid.iter().filter_map(|&w| Some((w, f(w)?))).collect();
+        let top = raw.iter().map(|p| p.1).fold(0.0, f64::max);
+        if raw.len() < 2 || (relative && top <= 0.0) {
+            return;
+        }
+        let scale = if relative { top } else { 1.0 };
+        series.push(Series {
+            label,
+            points: raw
+                .into_iter()
+                .map(|(w, v)| (w * 1e-3, v / scale))
+                .collect(),
+            mark: Mark::Line,
+            reference: false,
+        });
+    };
+    let spectrum = |s: &optobench_materials::Spectrum, w: f64| s.at(w).ok();
+    for source in &scene.sources {
+        match &source.table {
+            Some(table) => {
+                let (low, high) = table.range();
+                add(
+                    format!("{} (source)", source.id),
+                    &|w| (low..=high).contains(&w).then(|| table.at(w)),
+                    true,
+                );
+            }
+            None => notes.push(format!(
+                "{} (source): {}",
+                source.id,
+                source
+                    .lines()
+                    .iter()
+                    .map(|(w, _)| format!("{:.1} nm", w * 1e3))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+    for element in &scene.elements {
+        let optobench_scene::ElementKind::Plate {
+            coatings, splits, ..
+        } = &element.kind
+        else {
+            continue;
+        };
+        let coating = &coatings[0];
+        let t = |w: f64| -> Option<f64> {
+            match coating {
+                Coating::Curve(c) => c.at(w).ok().map(|x| x.1),
+                Coating::Pair(p) => p.average.at(w).ok().map(|x| x.1),
+                Coating::Bands(b) => Some(b.transmittance(w)),
+                Coating::Constant { transmittance, .. } => Some(*transmittance),
+                _ => None,
+            }
+        };
+        let label = match (density, *splits) {
+            (true, _) => format!("{} (OD)", element.id),
+            (false, true) => format!("{} (T, beamsplitter)", element.id),
+            (false, false) => format!("{} (T)", element.id),
+        };
+        add(
+            label,
+            &|w| {
+                let v = t(w)?;
+                Some(if density {
+                    crate::curve::density(v.max(1e-12))
+                } else {
+                    v
+                })
+            },
+            false,
+        );
+    }
+    if !density {
+        for d in &scene.detectors {
+            if let Some(q) = &d.quantum_efficiency {
+                add(format!("{} (QE)", d.id), &|w| spectrum(&q.curve, w), false);
+            }
+        }
+        for f in &scene.fluorophores {
+            if let Some(x) = &f.one_photon {
+                add(format!("{} (excitation)", f.id), &|w| spectrum(x, w), true);
+            }
+            if let Some(m) = &f.emission {
+                add(format!("{} (emission)", f.id), &|w| spectrum(m, w), true);
+            }
+        }
+        for a in &scene.actuators {
+            add(
+                format!("{} (action)", a.id),
+                &|w| spectrum(&a.action, w),
+                true,
+            );
+        }
+    }
+    Graph {
+        title: if density {
+            "Optical density of the filters".into()
+        } else {
+            "Spectra of the design".into()
+        },
+        x: Axis::new("wavelength", Unit::Length),
+        y: Axis::new(
+            if density {
+                "OD"
+            } else {
+                "relative, or T and QE"
+            },
+            Unit::Number,
+        ),
+        plot: Plot::Series(series),
+        equal_aspect: false,
+        markers: Vec::new(),
+        notes,
+    }
+}
+
 /// What of a curve is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurveQuantity {

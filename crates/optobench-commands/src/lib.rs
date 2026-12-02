@@ -294,7 +294,7 @@ const STANDARD: &[Command] = &[
     },
     Command {
         id: "separation",
-        label: "Light Path Separation",
+        label: "Separation",
         icon: "emission",
         effect: Effect::Read,
         summary: "each light path alone: its light in the sample, on actuators, dyes and detectors",

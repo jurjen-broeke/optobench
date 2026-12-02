@@ -551,6 +551,9 @@ pub fn show(
 /// The graphs the window offers, by the `graph` command's `of`, with their names.
 pub const KINDS: &[(&str, &str)] = &[
     ("spot", "Spot diagram"),
+    ("spectra", "Spectra of the design"),
+    ("spectra-od", "Filters' optical density"),
+    ("detector-spectrum", "Spectrum on a detector"),
     ("irradiance", "Irradiance"),
     ("focus", "Focus by ray height"),
     ("psf-lateral", "PSF across the peak"),

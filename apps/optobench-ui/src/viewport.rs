@@ -33,6 +33,8 @@ pub struct Extras {
     pub moving: Option<crate::moving::MoveTool>,
     /// A new item waiting for a hole to be clicked.
     pub placing: Option<Placing>,
+    /// Whether rays are coloured by their wavelength rather than by how they ended.
+    pub by_wavelength: bool,
 }
 
 /// A new item waiting to be placed on a table layout: a click on the board puts it on
@@ -119,6 +121,45 @@ pub fn role_colour(role: &str) -> Color32 {
         "objective" => Color32::from_rgb(214, 128, 36),
         _ => Color32::from_rgb(112, 120, 136),
     }
+}
+
+/// The colour light of a vacuum wavelength (µm) looks: violet through red over the visible,
+/// fading towards its ends; outside it, grey (ultraviolet a little blue, infrared a little
+/// red). A piecewise linear hue for telling wavelengths apart in the view, not a colorimetric
+/// rendering.
+pub fn wavelength_colour(wavelength: f64) -> Color32 {
+    let nm = wavelength * 1e3;
+    // (nm, red, green, blue) between which the colour runs straight.
+    const STOPS: [(f64, f64, f64, f64); 7] = [
+        (380.0, 0.45, 0.0, 0.6),
+        (440.0, 0.0, 0.0, 1.0),
+        (490.0, 0.0, 1.0, 1.0),
+        (510.0, 0.0, 1.0, 0.0),
+        (580.0, 1.0, 1.0, 0.0),
+        (645.0, 1.0, 0.0, 0.0),
+        (780.0, 0.6, 0.0, 0.0),
+    ];
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if nm < STOPS[0].0 {
+        return Color32::from_rgb(130, 120, 170);
+    }
+    if nm > STOPS[6].0 {
+        return Color32::from_rgb(170, 120, 120);
+    }
+    let k = STOPS.iter().rposition(|s| s.0 <= nm).unwrap_or(0).min(5);
+    let (a, b) = (STOPS[k], STOPS[k + 1]);
+    let t = (nm - a.0) / (b.0 - a.0);
+    let mix = |x: f64, y: f64| x + t * (y - x);
+    // Dimmer towards the ends, where the eye sees little, but never black.
+    let edge = ((nm - 380.0) / 40.0)
+        .min((780.0 - nm) / 80.0)
+        .clamp(0.0, 1.0);
+    let light = 0.45 + 0.55 * edge;
+    Color32::from_rgb(
+        byte(mix(a.1, b.1) * light),
+        byte(mix(a.2, b.2) * light),
+        byte(mix(a.3, b.3) * light),
+    )
 }
 
 /// The colour of a ray by how it ended.
@@ -332,6 +373,7 @@ pub fn show(
     let reach = scene.and_then(|s| s.bounds).map_or(100.0, |(lo, hi)| {
         ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
     });
+    let by_wavelength = extras.by_wavelength;
     let ray_paths = |doc: &Document| -> Vec<(Vec<V3>, Color32)> {
         let Some(trace) = &doc.trace else {
             return Vec::new();
@@ -346,7 +388,17 @@ pub fn show(
                         points.push([0, 1, 2].map(|k| last[k] + ray.direction[k] * 0.3 * reach));
                     }
                 }
-                (points, ray_colour(&ray.end, ray.generation))
+                let colour = if by_wavelength {
+                    let c = wavelength_colour(ray.wavelength);
+                    if ray.generation == 0 {
+                        c
+                    } else {
+                        c.gamma_multiply(0.35)
+                    }
+                } else {
+                    ray_colour(&ray.end, ray.generation)
+                };
+                (points, colour)
             })
             .collect()
     };
@@ -397,7 +449,9 @@ pub fn show(
                     section: plane,
                     accent: accent.fill,
                     rays: &segments,
-                    rays_version: doc.trace_version * 2 + u64::from(show_rays),
+                    rays_version: doc.trace_version * 4
+                        + 2 * u64::from(by_wavelength)
+                        + u64::from(show_rays),
                     board,
                     show_board,
                 },

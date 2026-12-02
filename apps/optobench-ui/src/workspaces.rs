@@ -35,6 +35,10 @@ pub enum Action {
     Isometric,
     /// Show or hide the traced rays.
     Rays,
+    /// Colour the rays by their wavelength, or by how they ended.
+    Colours,
+    /// Choose filters to try, and rank their combinations.
+    Combinations,
     /// Start a new layout at the path typed in the title bar.
     New,
     /// Put the file back as it was before the last edit.
@@ -69,6 +73,8 @@ impl Action {
             Action::Right => "Right",
             Action::Isometric => "Isometric",
             Action::Rays => "Rays",
+            Action::Colours => "Colour by Wavelength",
+            Action::Combinations => "Filter Combinations",
             Action::New => "New",
             Action::Undo => "Undo",
             Action::Remove => "Remove",
@@ -93,6 +99,8 @@ impl Action {
             Action::Right => "right",
             Action::Isometric => "isometric",
             Action::Rays => "rays",
+            Action::Colours => "rays",
+            Action::Combinations => "curve",
             Action::New => "new",
             Action::Undo => "undo",
             Action::Remove => "remove",
@@ -114,6 +122,12 @@ impl Action {
             Action::Fit => "fit the scene to the view",
             Action::Top | Action::Front | Action::Right | Action::Isometric => "a standard view",
             Action::Rays => "show or hide the traced rays",
+            Action::Combinations => {
+                "try every combination of filters you choose, ranked by how well they keep the light paths apart"
+            }
+            Action::Colours => {
+                "colour the rays by their wavelength (a band's middle), or by how they ended"
+            }
             Action::New => {
                 "start a new layout, planar or a table on a breadboard, saved where you choose"
             }
@@ -239,6 +253,7 @@ const LAYOUT_VIEW_SECTION: Section = Section {
     name: "VIEW",
     items: &[
         button(Control::Action(Action::Rays)),
+        menu(Control::Action(Action::Colours)),
         menu(Control::Action(Action::Fit)),
         menu(Control::Action(Action::Isometric)),
         menu(Control::Action(Action::Top)),
@@ -371,8 +386,13 @@ pub const WORKSPACES: [Workspace; 3] = [
                         items: &[
                             button(command("trace")),
                             button(command("graph")),
+                            button(command("separation")),
                             button(command("optimize")),
-                            button(Control::Action(Action::Apply)),
+                            menu(Control::Action(Action::Apply)),
+                            menu(command("illumination")),
+                            menu(command("leak")),
+                            menu(command("fluorescence")),
+                            menu(Control::Action(Action::Combinations)),
                         ],
                     },
                     Section {
@@ -414,6 +434,7 @@ pub const WORKSPACES: [Workspace; 3] = [
             primary: command("trace"),
             tools: &[
                 button(command("graph")),
+                button(command("separation")),
                 button(command("optimize")),
                 button(Control::Action(Action::Apply)),
                 button(Control::Action(Action::Undo)),
