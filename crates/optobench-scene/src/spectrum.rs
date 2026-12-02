@@ -43,6 +43,9 @@ pub struct SourceSpectrum {
     pub origin: String,
     /// The widest band a ray carries (µm).
     pub step: f64,
+    /// Whether the values are relative photons per nm (a dye's emission): linear between
+    /// the points in photons, and the power at a wavelength their value over the wavelength.
+    pub photons: bool,
 }
 
 impl SourceSpectrum {
@@ -58,7 +61,13 @@ impl SourceSpectrum {
             points,
             origin,
             step: BAND_STEP,
+            photons: false,
         })
+    }
+
+    /// A spectrum of relative photons per nm, such as a dye's emission; `None` as [`Self::new`].
+    pub fn of_photons(points: Vec<(f64, f64)>, origin: String) -> Option<Self> {
+        Self::new(points, origin).map(|s| Self { photons: true, ..s })
     }
 
     /// A laser line of full width at half maximum `width`, as a Gaussian out to four
@@ -79,6 +88,16 @@ impl SourceSpectrum {
 
     /// The relative power per nm at a wavelength, 0 outside.
     pub fn at(&self, wavelength: f64) -> f64 {
+        let value = self.value(wavelength);
+        if self.photons {
+            value / wavelength
+        } else {
+            value
+        }
+    }
+
+    /// The value as given (power or photons per nm) at a wavelength, 0 outside.
+    fn value(&self, wavelength: f64) -> f64 {
         let upper = self.points.partition_point(|p| p.0 < wavelength);
         if upper == 0 {
             return if (self.points[0].0 - wavelength).abs() <= SAME {

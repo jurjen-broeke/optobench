@@ -4206,6 +4206,421 @@ mod exit {
     }
 
     #[test]
+    fn the_m21_exit_layout_is_built_in_the_window_and_folds_as_by_hand() {
+        // M21's exit check. Two cubes on one axis: C1 sends an imaging lamp (flat 460–480
+        // nm) up and passes the dyes' light down to a camera; C2 above it sends a
+        // stimulation lamp (flat 430–450 nm) up and lets the rest through. An ideal objective
+        // of NA 0.8 into index 1.33, 20 µm of sample with two dyes and a diffuse reflectance
+        // of 0.02, an opsin, and a passive detector before the sample. Made-up curves, flat
+        // wherever light falls and with every edge on a whole nm, so the trapezium rule over
+        // the nodes (docs/milestones/M21, The method, item 2) is the integral; the reference
+        // values are the products of the curves folded here by hand. A Lambertian surface
+        // sends (NA / n)² of its light into a cone of NA under index n; a point (1 − cos θ) / 2.
+        const HC: f64 = 6.626_070_15e-34 * 299_792_458.0;
+        let dir = scratch("m21-exit");
+        let path = dir.join("bench.optobench");
+        let import = |name: &str, kind: &str, column: &str, rows: &str| {
+            let file = dir.join(format!("{name}.csv"));
+            std::fs::write(&file, format!("Wavelength (nm),{column}\n{rows}")).expect("written");
+            optobench_commands::Registry::standard()
+                .run(
+                    "import-curve",
+                    &json!({ "path": file.to_string_lossy(), "name": name, "source": "made up",
+                             "kind": kind, "data_directory": dir.to_string_lossy() }),
+                )
+                .expect("imported");
+        };
+        let t = "Transmission (0 to 1)";
+        import(
+            "ex1",
+            "filter",
+            t,
+            "380,1e-6\n454,1e-6\n455,0.9\n485,0.9\n486,1e-6\n700,1e-6\n",
+        );
+        import(
+            "bs1",
+            "filter",
+            t,
+            "380,0.05\n495,0.05\n505,0.95\n700,0.95\n",
+        );
+        import(
+            "em1",
+            "filter",
+            t,
+            "380,1e-7\n400,1e-6\n515,1e-6\n516,0.8\n562,0.8\n563,1e-6\n700,1e-6\n",
+        );
+        import(
+            "ex2",
+            "filter",
+            t,
+            "380,1e-6\n424,1e-6\n425,0.7\n455,0.7\n456,1e-6\n700,1e-6\n",
+        );
+        import("bs2", "filter", t, "380,0.1\n453,0.1\n458,0.95\n700,0.95\n");
+        import("img", "source", "Power", "459,0\n460,1\n480,1\n481,0\n");
+        import("stm", "source", "Power", "429,0\n430,1\n450,1\n451,0\n");
+        import("qe", "detector", "Value", "380,0.6\n700,0.6\n");
+        import("opsin", "actuator", "Value", "420,0.5\n455,0.9375\n");
+
+        let mut h = window(None, &dir);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        h.state_mut().chooser = answer(&path);
+        click(&mut h, "New");
+        click(&mut h, "Table");
+        let written = || std::fs::read_to_string(&path).expect("written");
+        let place = |h: &mut Harness<'static, App>| {
+            h.key_press(egui::Key::Enter);
+            h.step();
+            settle(h);
+        };
+        // Everything from the Add controls.
+        click(&mut h, "Source types");
+        click(&mut h, "Collimated beam");
+        click(&mut h, "Place");
+        place(&mut h);
+        click(&mut h, "Source");
+        click(&mut h, "Place");
+        place(&mut h);
+        for _ in 0..2 {
+            click(&mut h, "Filters types");
+            click(&mut h, "Filter cube");
+            click(&mut h, "Place");
+            place(&mut h);
+        }
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Ideal objective");
+        click(&mut h, "Place");
+        place(&mut h);
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Sample");
+        place(&mut h);
+        click(&mut h, "Detector types");
+        click(&mut h, "Camera");
+        click(&mut h, "qe");
+        place(&mut h);
+        click(&mut h, "Detector types");
+        click(&mut h, "Passive detector");
+        place(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        for id in ["S1", "S2", "C1", "C2", "OBJ1", "SA1", "D1", "D2"] {
+            assert!(
+                written().contains(&format!("id = \"{id}\"")),
+                "{id} in\n{}",
+                written()
+            );
+        }
+        // Their places, light, curves and layers, as their Properties change them.
+        let set = |table: &str, id: &str, key: &str, value: Value| json!({ "op": "set", "table": table, "id": id, "key": key, "value": value });
+        let unset = |table: &str, id: &str, key: &str| json!({ "op": "unset", "table": table, "id": id, "key": key });
+        let mut ops = Vec::new();
+        for (id, curve, power, hole, height, axis) in [
+            ("S1", "img", 0.001, [0, 0], 75.0, [1, 0, 0]),
+            ("S2", "stm", 0.002, [16, 0], 130.0, [-1, 0, 0]),
+        ] {
+            ops.extend([
+                set("source", id, "spectrum_table", json!({ "curve": curve })),
+                unset("source", id, "wavelength_um"),
+                set("source", id, "power_w", json!(power)),
+                set("source", id, "diameter", json!(2.0)),
+                set("source", id, "hole", json!(hole)),
+                set("source", id, "height", json!(height)),
+                set("source", id, "axis", json!(axis)),
+            ]);
+        }
+        for (id, height, port, optics) in [
+            (
+                "C1",
+                75.0,
+                [-1, 0, 0],
+                [Some("ex1"), Some("bs1"), Some("em1")],
+            ),
+            ("C2", 130.0, [1, 0, 0], [Some("ex2"), Some("bs2"), None]),
+        ] {
+            ops.extend([
+                set("cube", id, "hole", json!([8, 0])),
+                set("cube", id, "height", json!(height)),
+                set("cube", id, "excitation_port", json!(port)),
+            ]);
+            for (optic, curve) in ["exciter", "beamsplitter", "emitter"]
+                .into_iter()
+                .zip(optics)
+            {
+                ops.push(match curve {
+                    Some(curve) => set("cube", id, optic, json!({ "curve": curve })),
+                    None => unset("cube", id, optic),
+                });
+            }
+        }
+        for (table, id, height, axis) in [
+            ("element", "OBJ1", 200.0, [0, 0, 1]),
+            ("element", "SA1", 247.0, [0, 0, 1]),
+            ("detector", "D1", 25.0, [0, 0, -1]),
+            ("detector", "D2", 246.5, [0, 0, 1]),
+        ] {
+            ops.extend([
+                set(table, id, "hole", json!([8, 0])),
+                set(table, id, "height", json!(height)),
+                set(table, id, "axis", json!(axis)),
+            ]);
+        }
+        ops.extend([
+            set("element", "OBJ1", "immersion", json!(1.33)),
+            set("element", "OBJ1", "diameter", json!(30.0)),
+            set("element", "SA1", "above", json!(1.33)),
+            set("element", "SA1", "below", json!(1.33)),
+            set(
+                "element",
+                "SA1",
+                "layers",
+                json!([{ "thickness": 0.02, "material": 1.33 }]),
+            ),
+            set(
+                "element",
+                "SA1",
+                "diffuse_reflectance",
+                json!({ "value": 0.02, "layer": 1, "source": "made up" }),
+            ),
+            set("detector", "D1", "size", json!([24, 24])),
+        ]);
+        h.state_mut().apply(ops);
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // No control of the window adds dyes from tables, actuators or light paths yet:
+        // added by the edits its editors send.
+        let add =
+            |table: &str, entry: Value| json!({ "op": "add", "table": table, "entry": entry });
+        let dye = |id: &str, yield_: f64, cross: Value, emission: Value, micromolar: f64| {
+            add(
+                "fluorophore",
+                json!({ "id": id, "source": "made up", "quantum_yield": yield_,
+                        "one_photon_cross_section_cm2": cross, "emission": emission,
+                        "concentrations": [{ "sample": "SA1", "layer": 1, "micromolar": micromolar }] }),
+            )
+        };
+        h.state_mut().apply(vec![
+            dye(
+                "green",
+                0.5,
+                json!([[0.42, 2e-16], [0.50, 2e-16]]),
+                json!([[0.519, 0.0], [0.52, 1.0], [0.56, 1.0], [0.561, 0.0]]),
+                10.0,
+            ),
+            dye(
+                "red",
+                0.4,
+                json!([[0.42, 0.5e-16], [0.50, 1.5e-16]]),
+                json!([[0.539, 0.0], [0.54, 1.0], [0.56, 1.0], [0.562, 0.0], [0.568, 0.0],
+                       [0.57, 1.0], [0.60, 1.0], [0.601, 0.0]]),
+                30.0,
+            ),
+            add("actuator", json!({ "id": "opsin", "curve": "opsin" })),
+            add(
+                "light_path",
+                json!({ "id": "imaging", "sources": ["S1"], "purpose": "image", "detectors": ["D1"] }),
+            ),
+            add(
+                "light_path",
+                json!({ "id": "stimulation", "sources": ["S2"], "purpose": "stimulate" }),
+            ),
+        ]);
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        assert!(written().contains("[[light_path]]"), "{}", written());
+
+        // By hand. The light at the sample: each lamp through its exciter, reflected by its
+        // beamsplitter (R = 1 − T), the imaging light also through C2's; flat with ramps of
+        // 1 nm, so its photons are those of its middle wavelength.
+        let at_sample = [1e-3 * 0.9 * 0.95 * 0.95, 2e-3 * 0.7 * 0.9];
+        let middle = [470.0, 440.0];
+        let photons = |k: usize| at_sample[k] * middle[k] * 1e-9 / HC;
+        // Back from the sample into the objective, up through C2 (0.95 and 0.1), C1 (0.05)
+        // and the emitter's blocking (1e-6), counted at QE 0.6.
+        let lambertian = (0.8f64 / 1.33).powi(2);
+        let leak = |k: usize| photons(k) * 0.02 * lambertian * [0.95, 0.1][k] * 0.05 * 1e-6 * 0.6;
+        // The dyes' photons (relative per nm, linear between points) down through C2 and C1
+        // (0.95 each) and the emitter: green wholly in its 0.8; red 21.5 of 53 in it and 31.5
+        // at 1e-6.
+        let share = [
+            0.95 * 0.95 * 0.8,
+            0.95 * 0.95 * (21.5 * 0.8 + 31.5e-6) / 53.0,
+        ];
+        let quantum_yield = [0.5, 0.4];
+        let sine = 0.8f64 / 1.33;
+        let cone = (1.0 - (1.0 - sine * sine).sqrt()) / 2.0;
+        // The red dye's excitations over the green's: σ C over the lamp's photons, node by
+        // node (1 nm), the ramps' ends at 0.
+        let lamp = |k: usize, w: f64| {
+            let low = [460.0, 430.0][k];
+            if w < low - 1.0 || w > low + 21.0 {
+                0.0
+            } else {
+                (w - low + 1.0).min(1.0).min(low + 21.0 - w)
+            }
+        };
+        let ratio = |k: usize| {
+            let (mut green, mut red) = (0.0, 0.0);
+            for n in 400..=500 {
+                let w = f64::from(n);
+                green += lamp(k, w) * w * 2e-16 * 10.0;
+                red += lamp(k, w) * w * (0.5e-16 + 1e-16 * (w - 420.0) / 80.0) * 30.0;
+            }
+            red / green
+        };
+        let near = |v: &Value, expected: f64, relative: f64| {
+            let v = v.as_f64().unwrap_or_else(|| panic!("a number, not {v}"));
+            assert!(
+                (v - expected).abs() <= relative * expected.abs().max(1e-300),
+                "{v} instead of {expected}"
+            );
+        };
+
+        // Separation, from the window's button: per light path.
+        click(&mut h, "Separation");
+        let (command, r) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "separation");
+        for (k, p) in r["paths"].as_array().expect("paths").iter().enumerate() {
+            assert_eq!(p["id"], ["imaging", "stimulation"][k]);
+            let here = &p["received"][0];
+            near(&here["power_w"], at_sample[k], 1e-9);
+            near(&here["mean_wavelength_nm"], middle[k], 1e-9);
+            near(&here["photons_per_s"], photons(k), 1e-9);
+            // The opsin takes the action's mean over the stimulation; the imaging light lies
+            // beyond its table.
+            let u = &p["actuators"][0];
+            if k == 1 {
+                near(&u["share"], 0.75, 1e-9);
+                near(&u["power_w"], 0.75 * at_sample[1], 1e-9);
+            } else {
+                assert_eq!(u["power_w"].as_f64(), Some(0.0));
+                near(&u["share_outside"], 1.0, 1e-12);
+            }
+            near(&p["leak"][0]["per_s"], leak(k), 1e-9);
+            let dyes = &p["fluorophores"];
+            let excited = |d: usize| dyes[d]["excitations_per_s"].as_f64().expect("a number");
+            // The stimulation is reflected only and its geometry is the same at every
+            // wavelength; the imaging light crosses C2's plate at 45°, which shifts it by an
+            // amount that depends on the glass's index, so each band lands a little differently.
+            near(&json!(excited(1) / excited(0)), ratio(k), [1e-7, 1e-12][k]);
+            for d in 0..2 {
+                near(
+                    &dyes[d]["detectors"][0]["per_s"],
+                    excited(d) * quantum_yield[d] * cone * share[d] * 0.6,
+                    1e-9,
+                );
+            }
+        }
+
+        // Fluorescence (Trace's menu): both lamps on, each dye's signal on the camera, the
+        // shares through the filters and the leak.
+        h.state_mut().run("fluorescence");
+        settle(&mut h);
+        let (command, f) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "fluorescence");
+        for e in f["fluorescence"].as_array().expect("a list") {
+            let d = usize::from(e["fluorophore"] == "red");
+            near(&e["collected_share"], cone, 1e-9);
+            near(&e["detectors"][0]["share_of_collected"], share[d], 1e-9);
+            near(&e["detectors"][0]["counted_share"], 0.6, 1e-9);
+        }
+        let on = &f["detectors"][0];
+        near(&on["leak_per_s"], leak(0) + leak(1), 1e-9);
+        for (d, dye) in on["fluorophores"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .enumerate()
+        {
+            let both: f64 = r["paths"]
+                .as_array()
+                .expect("paths")
+                .iter()
+                .map(|p| {
+                    p["fluorophores"][d]["detectors"][0]["per_s"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                })
+                .sum();
+            near(&dye["signal_per_s"], both, 1e-9);
+        }
+
+        // Leak (Trace's menu): what each lamp sends onto the camera, and which filter held
+        // it back by how much.
+        h.state_mut().run("leak");
+        settle(&mut h);
+        let (command, l) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "leak");
+        let blocking: [[f64; 5]; 2] = [
+            [0.9, 0.95, 0.95 * 0.95, 0.05, 1e-6],
+            [0.7, 0.9, 0.1, 0.05, 1e-6],
+        ];
+        for (k, s) in l["sources"].as_array().expect("sources").iter().enumerate() {
+            let d = &s["detectors"][0];
+            let power = at_sample[k] * 0.02 * lambertian * [0.95, 0.1][k] * 0.05 * 1e-6;
+            near(&d["leak_w"], power, 1e-9);
+            near(&d["scattered"]["counted"]["photons_per_s"], leak(k), 1e-9);
+            assert_eq!(d["scattered"]["od_is_lower_bound"], false);
+            let held = d["scattered"]["blocking"].as_array().expect("a list");
+            assert_eq!(held.len(), 5);
+            for (b, t) in held.iter().zip(blocking[k]) {
+                near(&b["od"], -t.log10(), 1e-9);
+            }
+        }
+
+        // Illumination (Trace's menu): the spectrum on the passive detector before the
+        // sample, from each lamp.
+        h.state_mut().run("illumination");
+        settle(&mut h);
+        let (command, i) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "illumination");
+        assert_eq!(i["detector"], "D2");
+        for (k, s) in i["sources"].as_array().expect("sources").iter().enumerate() {
+            near(&s["power_w"], at_sample[k], 1e-9);
+            near(&s["mean_wavelength_nm"], middle[k], 1e-9);
+            near(&s["photons_per_s"], photons(k), 1e-9);
+        }
+        let spectrum = optobench_commands::Registry::standard()
+            .run(
+                "graph",
+                &json!({ "path": path.to_string_lossy(), "data_directory": dir.to_string_lossy(),
+                         "of": "detector-spectrum", "detector": "D2" }),
+            )
+            .expect("drawn");
+        for (k, series) in spectrum["graph"]["series"]
+            .as_array()
+            .expect("series")
+            .iter()
+            .enumerate()
+        {
+            // W/nm: the power over the 21 nm the flat top and its ramps make.
+            for point in series["points"].as_array().expect("points") {
+                let w = point[0].as_f64().expect("a wavelength") * 1e6;
+                near(&point[1], at_sample[k] / 21.0 * lamp(k, w.round()), 1e-9);
+            }
+        }
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
     fn a_category_holds_its_types_and_remembers_the_last() {
         let dir = scratch("categories");
         let path = dir.join("bench.optobench");

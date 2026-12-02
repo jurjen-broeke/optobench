@@ -504,3 +504,59 @@ fn a_leak_that_rests_on_a_floor_is_a_bound() {
         assert!(data.run("leak", p).is_err());
     }
 }
+
+#[test]
+fn reflectors_facing_each_other_and_light_below_the_cutoff_are_told() {
+    let data = Scratch::new("told");
+    // Ideal filters reflect what they do not pass; a mirror across the cube returns it all,
+    // so the light goes back and forth without end. Each ray's branches are capped, the
+    // rest is booked as unfollowed, and the power still adds up.
+    let ideal = "exciter = { coating = { pass_um = [[0.46, 0.48]] } }\n\
+        beamsplitter = { coating = { pass_um = [[0.5, \"inf\"]] } }\n\
+        emitter = { coating = { pass_um = [[0.51, 0.54]] } }";
+    let mirror = "[[element]]\nid = \"M\"\nkind = \"mirror\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, -1]\ndiameter = 25.4\nclear_aperture = 22.9\n";
+    let light = "spectrum_table = { points = [[0.40, 1.0], [0.60, 1.0]], source = \"made up\" }";
+    let looped = lamp(light) + &cube(ideal) + mirror + &detector("cam", -25.0, "[0, 0, -1]", "");
+    let r = data.on("leak", &looped, json!({}));
+    let s = &r["sources"][0];
+    assert!(number(&s["unfollowed_w"]) > 0.0, "{s}");
+    let said = r["warnings"].as_array().expect("warnings");
+    assert!(
+        said.iter().any(|w| w
+            .as_str()
+            .is_some_and(|w| w.contains("reflectors face each other"))),
+        "{said:?}"
+    );
+    let t = data.on(
+        "trace",
+        &looped.replace("split_cutoff = 1e-9", "split_cutoff = 1e-15"),
+        json!({}),
+    );
+    let ledger = &t["ledger"];
+    assert!(number(&ledger["unfollowed_w"]) > 0.0);
+    assert!(number(&ledger["imbalance_w"]).abs() <= 1e-9 * number(&ledger["launched_w"]));
+    assert!(
+        t["warnings"].as_array().is_some_and(|w| w
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("unfollowed_w")))),
+        "{}",
+        t["warnings"]
+    );
+    // A weak reflector instead: what comes back falls below the cutoff before it reaches
+    // the camera, and the report says that it might have mattered.
+    let weak = "[[element]]\nid = \"R\"\nkind = \"filter\"\ncoating = { reflectance = 1e-6, transmittance = 0.0 }\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, -1]\n";
+    let text = lamp(light) + &cube(ideal) + weak + &detector("cam", -25.0, "[0, 0, -1]", "");
+    let r = data.on("leak", &text, json!({}));
+    assert!(number(&r["sources"][0]["below_cutoff_w"]) > 0.0);
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("lower `cutoff`")),
+        "{}",
+        r["warnings"]
+    );
+    // Followed further, the light is found and nothing is said.
+    let r = data.on("leak", &text, json!({ "cutoff": 1e-30 }));
+    assert!(number(&r["sources"][0]["detectors"][0]["leak_w"]) > 0.0);
+    assert_eq!(r["warnings"], json!([]), "{}", r["warnings"]);
+}

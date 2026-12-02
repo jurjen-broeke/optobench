@@ -244,8 +244,9 @@ pub fn budget(scene: &Scene, emitter: usize) -> Result<Budget, String> {
             ends.stopped.add(of(*power));
         }
         ends.scattered.add(of(record.scattered_power));
-        ends.reflected
-            .add(of(record.reflected_power + record.below_cutoff_power));
+        ends.reflected.add(of(record.reflected_power
+            + record.below_cutoff_power
+            + record.unfollowed_power));
         for &(face, lost) in &record.face_losses {
             let k = item(
                 &mut items,

@@ -12,6 +12,28 @@ onto each detector, and each fluorophore's signal on each detector equal the pro
 the curves folded by hand (made-up curves, 1e-9); and the filter sets the user supplies
 (`corpus/filters`) are read and measured, with the numbers under What the corpus shows.
 
+**Exit check (2026-12-02).** Met, but for one control the window lacks. The layout is
+built with the Add controls (two lamps, two cubes, an ideal objective, a sample, a camera, a
+passive detector) and placed, filled and given its light by the edits its Properties send.
+Made-up curves, flat where light falls with every edge on a whole nm. Results, in the window
+test `the_m21_exit_layout_is_built_in_the_window_and_folds_as_by_hand`:
+
+- **Equal to the hand fold at 1e-9:** `separation`, `fluorescence`, `leak` and
+  `illumination` give the power, photons, mean wavelength and spectrum at the sample, the
+  opsin's uptake, the leak onto the camera and the OD each filter took, and each dye's share
+  through the filters and signal on the camera.
+- **Excitations, the one exception:** the ratio of the dyes' excitations equals the fold to
+  1e-12 on the stimulation path and to 1e-7 on the imaging path. The imaging light crosses
+  C2's beamsplitter plate at 45°, and the plate shifts each band by its own index.
+- **Two faults found and fixed:**
+  - A dye's emission was interpolated in power, not photons (1e-4 off).
+  - Facing reflectors split without end and ran out of memory (see the CHANGELOG).
+- **Missing in the window:** no control adds dyes from tables, actuators or light paths.
+  The test adds them with the `edit` operations the window sends, which now take those
+  tables.
+
+The corpus sets were measured again with `leak` (see What the corpus shows).
+
 ## Decided
 
 With the user (2026-11-30):
@@ -117,6 +139,22 @@ single files (`BLP01-664R`, `SP01-633RU`, `Di01-R405/488/532/635`, `GFP-B-Basic`
 twice: `DA_FI_TR_Cy5-A` with multiband exciter and emitter, `DA_FI_TR_Cy5-4X4M-C` with
 four of each; both with the same dichroic, the same data). Bands and ODs from a scratch
 calculation (linear interpolation, flat spectrum), to be done again by M21a.
+
+**Measured again on 2026-12-02 with `leak`**: a flat lamp, the set in a cube, a reflector of
+R 0.01 where the sample would be (a perfect mirror makes a cavity with the filters), and
+`cutoff` 1e-18. Every OD below is the same to 0.01 OD, and so are the floor shares:
+
+| Set | OD 350–900 nm | Floor share | OD 350–1100 nm |
+| --- | --- | --- | --- |
+| GFP | 8.58 | 100 % | 2.80 |
+| Cy5 | 8.49 | 98 % | 2.09 |
+| quad A | 7.95 | 100 % | 3.75 |
+
+The camera table and the 4 × 4 pair table also agree to 0.01 OD.
+
+The cutoff matters: at the default 1e-12 the light from the weak reflector fell below it,
+and `leak` reported 9.5 instead of 8.6 for GFP. It now warns when the light below its
+cutoff is a tenth of a leak or more.
 
 - **The data are the vendor's theoretical designs**, 200–2700 nm in steps of 0.1 nm, T
   only, averaged polarisation, 0° (filters) or 45° (dichroics), no cone (`CHA: 0`). So

@@ -269,6 +269,7 @@ pub(crate) fn leak(parameters: &Parameters) -> Result<Value, CommandError> {
     }
     let ratio = ratio.unwrap_or(10.0);
     let mut sources = Vec::new();
+    let mut warnings = Vec::new();
     for index in source_of(&scene, parameters)? {
         let l = leaks(&scene, index, &settings)
             .map_err(|e| CommandError::new(ErrorCode::Failed, format!("{path}: {e}")))?;
@@ -312,11 +313,33 @@ pub(crate) fn leak(parameters: &Parameters) -> Result<Value, CommandError> {
         if l.outside_curves > 0.0 {
             value["outside_curves_w"] = json!(l.outside_curves);
         }
+        if let Some(warning) = crate::trace::unfollowed_warning(l.unfollowed, l.launched) {
+            value["unfollowed_w"] = json!(l.unfollowed);
+            warnings.push(format!("`{}`: {warning}", l.source));
+        }
+        // Light not followed that is more than a tenth of a leak could have changed it.
+        let largest = l
+            .detectors
+            .iter()
+            .map(|d| d.reflected.summary.amount.watts + d.scattered.summary.amount.watts)
+            .fold(0.0, f64::max);
+        if l.below_cutoff > 0.0 && l.below_cutoff >= 0.1 * largest {
+            let times = if largest > 0.0 {
+                format!("{:.3} times the largest leak", l.below_cutoff / largest)
+            } else {
+                "and no leak was found".to_owned()
+            };
+            warnings.push(format!(
+                "`{}`: {:.3e} W was reflected below the cutoff and not followed (`below_cutoff_w`), {times}; part of it may reach the detectors: lower `cutoff` (now {:e})",
+                l.source, l.below_cutoff, settings.cutoff
+            ));
+        }
         sources.push(value);
     }
     Ok(json!({
         "scene": path,
         "cutoff": settings.cutoff,
         "sources": sources,
+        "warnings": warnings,
     }))
 }

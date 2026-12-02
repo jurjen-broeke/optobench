@@ -54,6 +54,12 @@ pub const COINCIDENT: f64 = 1e-6;
 /// Default limit on interactions per ray.
 pub const DEFAULT_INTERACTION_LIMIT: usize = 1000;
 
+/// The most branches one launched ray may split into, by default. Past it, a branch is
+/// followed to its end but what it splits off is booked as unfollowed: light that meets
+/// reflectors facing each other (a mirror across filters that reflect what they do not
+/// pass) would otherwise split without end.
+pub const DEFAULT_BRANCH_LIMIT: usize = 256;
+
 /// The most paths [`NonSequentialSystem::trace_reaching`] tries per ray.
 pub const MAXIMUM_BRANCHES: usize = 64;
 
@@ -609,6 +615,8 @@ pub struct RayRecord {
     /// Power handed to child rays at partly reflecting faces (W); counted where those
     /// children end, not here.
     pub split_power: f64,
+    /// Power split off past the most branches its ray may make, not followed (W).
+    pub unfollowed_power: f64,
     /// Power absorbed in media and coatings (W).
     pub absorbed_power: f64,
     /// Power scattered out of the ray by turbid media (W): no longer in the direct beam,
@@ -699,6 +707,9 @@ pub struct Ledger {
     pub outside_curves: f64,
     /// Reflected below the splitting cutoff, so not followed.
     pub below_cutoff: f64,
+    /// Split off past the most branches a ray may make ([`DEFAULT_BRANCH_LIMIT`]), so not
+    /// followed.
+    pub unfollowed: f64,
 }
 
 impl Ledger {
@@ -713,7 +724,8 @@ impl Ledger {
                 + self.escaped
                 + self.stopped
                 + self.outside_curves
-                + self.below_cutoff)
+                + self.below_cutoff
+                + self.unfollowed)
     }
 
     fn add(&mut self, record: &RayRecord) {
@@ -725,6 +737,7 @@ impl Ledger {
         self.scattered += record.scattered_power;
         self.reflected += record.reflected_power;
         self.below_cutoff += record.below_cutoff_power;
+        self.unfollowed += record.unfollowed_power;
         self.outside_curves += record.outside_curves.iter().map(|o| o.1).sum::<f64>();
         self.clipped += record.edge_losses.iter().map(|e| e.1).sum::<f64>();
         let remaining = record.ray.power;
@@ -749,6 +762,8 @@ pub struct NonSequentialSystem {
     pub start_medium: usize,
     /// The most interactions a ray may have.
     pub interaction_limit: usize,
+    /// The most branches one launched ray may split into ([`DEFAULT_BRANCH_LIMIT`]).
+    pub branch_limit: usize,
     /// Splitting: reflected power at partly reflecting faces is followed as a child ray
     /// when it is at least this many watts, and booked as below the cutoff otherwise.
     /// `None` (the default) follows only the transmitted part and books the reflection as
@@ -780,6 +795,7 @@ impl NonSequentialSystem {
             faces: Vec::new(),
             start_medium: 0,
             interaction_limit: DEFAULT_INTERACTION_LIMIT,
+            branch_limit: DEFAULT_BRANCH_LIMIT,
             split_cutoff: None,
             branch_cutoff: 1e-12,
             threads: 0,
@@ -1089,6 +1105,7 @@ impl NonSequentialSystem {
             reflected_power: 0.0,
             below_cutoff_power: 0.0,
             split_power: 0.0,
+            unfollowed_power: 0.0,
             absorbed_power: 0.0,
             scattered_power: 0.0,
             deposits: Vec::new(),
@@ -1640,7 +1657,17 @@ impl NonSequentialSystem {
         let mut pending = vec![root];
         let mut tree = Vec::new();
         while let Some(branch) = pending.pop() {
-            tree.push(self.trace_branch(branch, &mut pending, &[]).0);
+            if tree.len() + pending.len() < self.branch_limit {
+                tree.push(self.trace_branch(branch, &mut pending, &[]).0);
+            } else {
+                // Followed to its end; what it splits off is booked, not followed.
+                let mut off = Vec::new();
+                let mut record = self.trace_branch(branch, &mut off, &[]).0;
+                let power: f64 = off.iter().map(|b| b.ray.power).sum();
+                record.split_power -= power;
+                record.unfollowed_power += power;
+                tree.push(record);
+            }
         }
         tree
     }
