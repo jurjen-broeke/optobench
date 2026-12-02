@@ -160,6 +160,20 @@ fn field(
             });
         return chosen.filter(|c| c != value);
     }
+    // A filter's or beamsplitter's curve: one of the imported filters'.
+    if let (true, Some(current)) = (key == "curve" && table == "element", value.as_str()) {
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt(path)
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for name in context.curves_of("filter") {
+                    if ui.selectable_label(name == current, name).clicked() {
+                        chosen = Some(json!(name));
+                    }
+                }
+            });
+        return chosen.filter(|c| c != value);
+    }
     if let (true, Some(current)) = (key == "detector", value.as_str()) {
         let mut chosen = None;
         egui::ComboBox::from_id_salt(path)
@@ -238,6 +252,8 @@ pub struct Context {
     /// search is running.
     pub clearances: std::collections::BTreeMap<String, Value>,
     pub finding: bool,
+    /// The imported curves by kind: (`filter`, `source`, `detector`, `actuator`, names).
+    pub curves: Vec<(String, String)>,
 }
 
 /// A mount an item can name: its id (the file's) or key (the library's), where its
@@ -444,7 +460,31 @@ impl Context {
             mounts: Vec::new(),
             clearances: std::collections::BTreeMap::new(),
             finding: false,
+            curves: Vec::new(),
         }
+    }
+
+    /// As [`Context::of`], with the imported curves (`curves`' records).
+    pub fn with_curves(mut self, records: &[Value]) -> Self {
+        self.curves = records
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r["kind"].as_str().unwrap_or("filter").to_owned(),
+                    r["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        self
+    }
+
+    /// The names of the imported curves of a kind.
+    pub fn curves_of(&self, kind: &str) -> Vec<&str> {
+        self.curves
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, n)| n.as_str())
+            .collect()
     }
 
     /// As [`Context::of`], with the space found around free DOFs and whether a search runs.
@@ -576,6 +616,146 @@ pub fn element_kind(target: &Value, entry: &Value, kind: &str) -> Vec<Value> {
         _ => return Vec::new(),
     }
     ops
+}
+
+/// A source's light: one wavelength, a line of a width, or an imported spectrum.
+fn spectrum_field(
+    ui: &mut Ui,
+    drafts: &mut Drafts,
+    base: &str,
+    target: &Value,
+    entry: &Value,
+    context: &Context,
+) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let op = |op: &str, key: &str, value: Option<Value>| {
+        let mut o = target.clone();
+        o["op"] = json!(op);
+        o["key"] = json!(key);
+        if let Some(v) = value {
+            o["value"] = v;
+        }
+        o
+    };
+    let current = entry["spectrum_table"]["curve"].as_str();
+    let written = entry["spectrum_table"]["points"].is_array();
+    let shown = match (current, written, entry["spectrum"].is_array()) {
+        (Some(name), _, _) => name.to_owned(),
+        (None, true, _) => "points in the design".to_owned(),
+        (None, false, true) => "lines".to_owned(),
+        _ => "one wavelength".to_owned(),
+    };
+    let mut chosen: Option<Option<String>> = None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("light").color(DARK.text_dim))
+            .on_hover_text("One wavelength (with a line width, for a laser), or a continuous spectrum imported with kind \"source\"");
+        egui::ComboBox::from_id_salt(format!("{base}/spectrum"))
+            .selected_text(&shown)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(shown == "one wavelength", "one wavelength")
+                    .clicked()
+                {
+                    chosen = Some(None);
+                }
+                for name in context.curves_of("source") {
+                    if ui.selectable_label(current == Some(name), name).clicked() {
+                        chosen = Some(Some(name.to_owned()));
+                    }
+                }
+            });
+    });
+    match chosen {
+        Some(Some(name)) if current != Some(name.as_str()) => {
+            for key in ["wavelength_um", "line_width_nm", "spectrum", "pulse"] {
+                if !entry[key].is_null() {
+                    operations.push(op("unset", key, None));
+                }
+            }
+            operations.push(op("set", "spectrum_table", Some(json!({ "curve": name }))));
+        }
+        Some(None) if shown != "one wavelength" => {
+            for key in ["spectrum_table", "spectrum"] {
+                if !entry[key].is_null() {
+                    operations.push(op("unset", key, None));
+                }
+            }
+            operations.push(op("set", "wavelength_um", Some(json!(0.55))));
+        }
+        _ => {}
+    }
+    if entry["spectrum_table"].is_null() && entry["spectrum"].is_null() {
+        let line = entry["line_width_nm"].as_f64();
+        let wavelength = entry["wavelength_um"].as_f64().unwrap_or(0.55);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("wavelength").color(DARK.text_dim));
+            if let Some(nm) = number(ui, drafts, &format!("{base}/wavelength"), wavelength * 1e3)
+                .filter(|nm| *nm > 100.0 && *nm < 20_000.0)
+            {
+                operations.push(op("set", "wavelength_um", Some(tidy(nm / 1e3))));
+            }
+            ui.label(RichText::new("nm").color(DARK.text_dim).size(11.0));
+            ui.label(RichText::new("line width").color(DARK.text_dim))
+                .on_hover_text("A laser's line, the FWHM of a Gaussian (0: one wavelength)");
+            if let Some(width) = number(ui, drafts, &format!("{base}/line"), line.unwrap_or(0.0))
+                .filter(|w| *w >= 0.0)
+            {
+                if width > 0.0 {
+                    operations.push(op("set", "line_width_nm", Some(tidy(width))));
+                } else if line.is_some() {
+                    operations.push(op("unset", "line_width_nm", None));
+                }
+            }
+            ui.label(RichText::new("nm").color(DARK.text_dim).size(11.0));
+        });
+    }
+    operations
+}
+
+/// A cube's exciter, beamsplitter and emitter, each an imported filter's curve or none.
+fn cube_optics(
+    ui: &mut Ui,
+    base: &str,
+    target: &Value,
+    entry: &Value,
+    context: &Context,
+) -> Vec<Value> {
+    let mut operations = Vec::new();
+    egui::Grid::new(format!("{base}/optics"))
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            for optic in ["exciter", "beamsplitter", "emitter"] {
+                ui.label(RichText::new(optic).color(DARK.text_dim));
+                let now = &entry[optic];
+                let shown = match (now.is_null(), now["curve"].as_str()) {
+                    (true, _) => "none".to_owned(),
+                    (false, Some(curve)) => curve.to_owned(),
+                    (false, None) => "as written".to_owned(),
+                };
+                egui::ComboBox::from_id_salt(format!("{base}/{optic}"))
+                    .selected_text(&shown)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(now.is_null(), "none").clicked() && !now.is_null() {
+                            let mut o = target.clone();
+                            o["op"] = json!("unset");
+                            o["key"] = json!(optic);
+                            operations.push(o);
+                        }
+                        for name in context.curves_of("filter") {
+                            if ui.selectable_label(shown == name, name).clicked() && shown != name {
+                                let mut o = target.clone();
+                                o["op"] = json!("set");
+                                o["key"] = json!(optic);
+                                o["value"] = json!({ "curve": name });
+                                operations.push(o);
+                            }
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+    operations
 }
 
 /// A source turned into another kind: its kind set, the old kind's own keys taken out and
@@ -1022,6 +1202,12 @@ pub fn entry(
     if ["element", "source", "detector"].contains(&table) && entry["id"].is_string() {
         operations.extend(mount_field(ui, &base, &target, entry, context));
     }
+    if table == "source" && entry["id"].is_string() {
+        operations.extend(spectrum_field(ui, drafts, &base, &target, entry, context));
+    }
+    if table == "cube" {
+        operations.extend(cube_optics(ui, &base, &target, entry, context));
+    }
     // On a table layout the height is the position's Z.
     let shown_as_z = context.pitch.is_some() && entry["hole"].is_array();
     egui::Grid::new(format!("entry-{base}"))
@@ -1042,6 +1228,17 @@ pub fn entry(
                     continue;
                 }
                 if table == "element" && entry["library"].is_string() && key == "reversed" {
+                    continue;
+                }
+                // Edited above.
+                let own = match table {
+                    "source" => {
+                        ["spectrum_table", "wavelength_um", "line_width_nm"].contains(&key.as_str())
+                    }
+                    "cube" => ["exciter", "beamsplitter", "emitter"].contains(&key.as_str()),
+                    _ => false,
+                };
+                if own {
                     continue;
                 }
                 ui.label(RichText::new(&key).color(DARK.text_dim));
@@ -1984,17 +2181,22 @@ pub fn moved_group(
         ];
         let mut offset = start;
         let mut at = anchor;
-        let mut axis = [
-            entry["axis"][0].as_f64().unwrap_or(1.0),
-            entry["axis"][1].as_f64().unwrap_or(0.0),
-            entry["axis"][2].as_f64().unwrap_or(0.0),
-        ];
+        let vector = |key: &str, default: [f64; 3]| {
+            [0, 1, 2].map(|k| entry[key][k].as_f64().unwrap_or(default[k]))
+        };
+        let mut axis = vector("axis", [1.0, 0.0, 0.0]);
+        // A cube's ports turn with it.
+        let mut ports = ["excitation_port", "emission_port"]
+            .map(|key| (key, vector(key, [0.0; 3]), entry[key].is_array()));
         for &(handle, amount) in steps {
             match handle {
                 Handle::Slide(_) => at = placed(at, at, &[(handle, amount)]),
                 Handle::Turn(k) => {
                     offset = turned(offset, [0.0; 3], k, amount);
                     axis = turned(axis, [0.0; 3], k, amount);
+                    for port in &mut ports {
+                        port.1 = turned(port.1, [0.0; 3], k, amount);
+                    }
                 }
             }
         }
@@ -2013,6 +2215,11 @@ pub fn moved_group(
         set("height", tidy(now[2]));
         if entry["axis"].is_array() {
             set("axis", json!(axis.map(tidy)));
+        }
+        for (key, direction, given) in ports {
+            if given {
+                set(key, json!(direction.map(tidy)));
+            }
         }
     }
     operations
@@ -2907,6 +3114,28 @@ mod tests {
             [5.0, 0.0, 0.0],
         )];
         assert!(moved_group(&planar, 25.0, planar[0].3, &[(Handle::Slide(0), 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn a_cube_turns_with_its_ports() {
+        use crate::moving::Handle;
+        let cube = json!({ "id": "C", "hole": [4, 0], "height": 75.0, "axis": [0, 0, 1],
+                           "excitation_port": [-1, 0, 0] });
+        let one = [("cube".to_owned(), cube, 0, [100.0, 0.0, 75.0])];
+        // A quarter turn about the vertical: the excitation comes in from −y.
+        let ops = moved_group(&one, 25.0, one[0].3, &[(Handle::Turn(2), 90.0)]);
+        let set = |key: &str| {
+            ops.iter()
+                .find(|o| o["key"] == key)
+                .map(|o| o["value"].clone())
+        };
+        assert_eq!(set("excitation_port"), Some(json!([0, -1, 0])));
+        assert_eq!(set("axis"), None);
+        assert!(ops.iter().all(|o| o["table"] == "cube"));
+        // Slid along x by a hole.
+        let ops = moved_group(&one, 25.0, one[0].3, &[(Handle::Slide(0), 25.0)]);
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["value"], json!([5, 0]));
     }
 
     #[test]

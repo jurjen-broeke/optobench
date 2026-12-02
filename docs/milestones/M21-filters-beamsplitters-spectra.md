@@ -377,12 +377,19 @@ engine's filters are exchangeable). Leaks are over the light that reaches the sa
 
 ## M21h In the window
 
-- [ ] Parts picked from the library with a small curve preview; light path colours by
-      wavelength (adding the elements: M21i)
-- [ ] A cube moved and turned by its handles, and its Properties
-- [ ] Spectra shown together: source, exciter, beamsplitter, emitter, excitation and
-      emission, QE, linear or OD
-- [ ] The reports above as tables with warnings; `combinations` with its ranking
+- [x] Parts picked from the library with a small curve preview (M21i); light paths coloured by
+      wavelength (View › Colour by Wavelength: a band's middle; a hue to tell wavelengths
+      apart, not a colorimetric rendering)
+- [x] A cube moved and turned by its handles as one, its ports with it; its Properties
+      choose its exciter, beamsplitter and emitter among the imported filters, or none
+- [x] Spectra shown together: sources, filters and beamsplitters (T, or their OD), quantum
+      efficiencies, dyes' excitation and emission, actuators' action (graphs `spectra`,
+      `spectra-od`, and `detector-spectrum` for what arrives)
+- [x] A source's light chosen in its Properties: one wavelength with a line width, or an
+      imported spectrum; a filter's curve among the imported filters
+- [x] The reports as tables with their warnings: `separation` (a button), `illumination`,
+      `leak`, `fluorescence` and `combinations` (Trace's menu), the last with a form for the
+      filter to try, its candidates and the goal; `trace`'s warnings in the messages
 
 ## M21i The Add controls
 
@@ -434,9 +441,7 @@ its last type; the window tests press the menus.
 
 ## Order
 
-M21a and M21b first, then i (it makes everything after it easier to try; its
-camera follows with d), then c, d, e, f, g, each one pull request; h grows with each (its
-curve view with a, the cube's handles with i). The smallest useful release is a to d:
+Done in that order: a, b, i, c, d with e, f with g, then h (2026-12-02). The smallest useful release is a to d:
 measured filters, a cube and the spectrum at the sample. Largest unknowns: the emitters
 for both microscopes in f, and the size of `combinations` in g.
 

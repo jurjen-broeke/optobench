@@ -3,6 +3,16 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.17.0 (2026-12-02)
+
+- M21h, the window: rays coloured by wavelength (View › Colour by Wavelength); the
+  design's spectra in one graph (sources, filters, quantum efficiencies, dyes, actuators;
+  also as OD) and the spectrum on a detector; a source's light and a filter's curve chosen in
+  Properties; a cube's exciter, beamsplitter and emitter chosen there, and the cube moved and
+  turned by its handles; `separation` (a button), `illumination`, `leak`, `fluorescence` and
+  `combinations` (Trace's menu, with a form) shown as tables; `trace`'s warnings in Messages.
+- Changed: in the Layout ribbon Apply moved into Trace's menu (Simulate keeps its button).
+
 ## 0.16.0 (2026-12-01)
 
 - `import-fluorophore` reads tables too: the CSV FPbase's website exports, or plain two-column

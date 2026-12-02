@@ -46,6 +46,8 @@ const KINDS: &[&str] = &[
     "tolerance-yield",
     "curve",
     "detector-spectrum",
+    "spectra",
+    "spectra-od",
 ];
 
 /// The parameters of `of = "sweep"` and `of = "optimize"`, passed on to those commands.
@@ -495,6 +497,18 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
                 _ => graphs::psf_section(&psf).ok_or_else(|| fail("no section".into()))?,
             })
         }
+        "spectra" | "spectra-od" => {
+            let range = match parameters.get("range_nm") {
+                None => (0.35, 0.9),
+                Some(v) => v
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .and_then(|a| Some((a[0].as_f64()? / 1e3, a[1].as_f64()? / 1e3)))
+                    .filter(|(low, high)| *low > 0.0 && high > low)
+                    .ok_or_else(|| invalid("`range_nm` is [from, to] in nm"))?,
+            };
+            Ok(graphs::design_spectra(&scene, range, kind == "spectra-od"))
+        }
         "detector-spectrum" => {
             let detector = detector_of(parameters, &scene, &path)?;
             let trace = scene.trace().map_err(|e| fail(e.to_string()))?;
@@ -562,6 +576,9 @@ fn file_name(path: &str) -> String {
 /// - `focus`, `spot`, `irradiance`: the trace at `detector`;
 /// - `detector-spectrum`: the spectral power on `detector`, per source with a continuous
 ///   spectrum (single wavelengths are in its notes);
+/// - `spectra`, `spectra-od`: everything of the design that acts by wavelength, sources,
+///   filters, quantum efficiencies, dyes and actuators (`range_nm`, default 350 to 900);
+///   the filters' OD;
 /// - `gaussian`: a Gaussian `source` along its path;
 /// - `sweep`: the `sweep` command's `dof`, `values` or `from`, `to`, `steps`, with
 ///   `quantity` (`centroid`, `power`, `rms`, `pointing` at `detector`, or `chief` at

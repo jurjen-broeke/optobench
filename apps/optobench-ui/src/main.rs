@@ -18,6 +18,7 @@ mod live;
 mod logo;
 mod moving;
 mod render;
+mod reports;
 mod screenshot;
 mod theme;
 mod viewport;

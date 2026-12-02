@@ -68,6 +68,25 @@ fn system_chooser() -> Chooser {
     })
 }
 
+/// What `combinations` is asked: which filter is tried as which curves, and by what goal.
+#[derive(Default)]
+struct CombinationsForm {
+    /// The imported filters' curves.
+    filters: Vec<String>,
+    /// The element tried.
+    slot: String,
+    /// The curves it is tried as.
+    candidates: Vec<String>,
+    /// `signal`, `leak`, `crosstalk`, `signal-to-noise` or `uptake`.
+    of: String,
+    fluorophore: String,
+    detector: String,
+    actuator: String,
+    light_path: String,
+    /// More is better.
+    most: bool,
+}
+
 /// What is asked before an item is placed, and what it has been answered.
 struct AddForm {
     kind: Type,
@@ -418,6 +437,8 @@ pub struct App {
     placing: Option<Piece>,
     /// What is asked before an item is placed, while it is asked.
     add_form: Option<AddForm>,
+    /// The filters `combinations` is to try, while they are chosen.
+    combinations: Option<CombinationsForm>,
     /// The type each category added last.
     last_types: std::collections::BTreeMap<Category, Type>,
     /// The imported filters with their classes, and the list they were made from.
@@ -427,6 +448,8 @@ pub struct App {
     lens_import: Option<LensImport>,
     /// The parts library's mounts, read again after each change to the design.
     library_mounts: Option<Vec<Value>>,
+    /// The imported curves (`curves`' records), read with the mounts.
+    imported_curves: Option<Vec<Value>>,
     /// The live link to SolidCraft, while it runs.
     live: Option<crate::live::Link>,
     /// SolidCraft's control folder, when not its usual place (tests).
@@ -510,10 +533,33 @@ fn movable(
         (None, Some((t, id))) if t == "source" => id.clone(),
         _ => return None,
     };
-    let (table, entry, _) = entry_of(&scene.design, &id)?;
-    // A cube's ports turn with it: not by the handles yet (M21h).
+    let (table, entry, index) = entry_of(&scene.design, &id)?;
+    // A cube moves as one about where its axes cross: its optics and housing with it.
     if table == "cube" {
-        return None;
+        let pitch = scene.design["table"]["pitch"].as_f64()?;
+        let centre = [
+            entry["hole"][0].as_f64()? * pitch,
+            entry["hole"][1].as_f64()? * pitch,
+            entry["height"].as_f64()?,
+        ];
+        let cube = entry["id"].as_str()?.to_owned();
+        let mut moving = Movable {
+            members: vec![(table, entry, index, centre)],
+            anchor: centre,
+            outline: Vec::new(),
+            items: Vec::new(),
+            sources: Vec::new(),
+            group: Some(cube.clone()),
+        };
+        for (i, item) in scene.items.iter().enumerate() {
+            let own = entry_of(&scene.design, &item.id)
+                .is_some_and(|(t, e, _)| t == "cube" && e["id"] == cube.as_str());
+            if own {
+                moving.items.push(i);
+                moving.outline.extend(item.lines.iter().cloned());
+            }
+        }
+        return Some(moving);
     }
     let group = entry["group"].as_str().map(str::to_owned);
     let ids: Vec<String> = match &group {
@@ -651,10 +697,12 @@ impl App {
             new_dialog: None,
             placing: None,
             add_form: None,
+            combinations: None,
             last_types: Default::default(),
             filter_choices: None,
             lens_import: None,
             library_mounts: None,
+            imported_curves: None,
             live: None,
             control_directory: None,
             confirm_write: None,
@@ -742,6 +790,21 @@ impl App {
                 Action::Right => self.camera.right(),
                 Action::Isometric => self.camera.isometric(),
                 Action::Rays => self.show_rays = !self.show_rays,
+                Action::Colours => self.view.by_wavelength = !self.view.by_wavelength,
+                Action::Combinations => {
+                    let filters = self
+                        .quick("curves", json!({}))
+                        .and_then(|v| v["curves"].as_array().cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|c| c["kind"].as_str().is_none_or(|k| k == "filter"))
+                        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+                        .collect();
+                    self.combinations = Some(CombinationsForm {
+                        filters,
+                        ..Default::default()
+                    });
+                }
                 Action::Live => self.toggle_live(),
                 Action::ApplyLive => {
                     // The optimised values, asked about first.
@@ -1263,6 +1326,133 @@ impl App {
         }
         if open {
             self.add_form = Some(form);
+        }
+    }
+
+    /// Which filters `combinations` tries, and by what goal.
+    fn combinations_form(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.combinations.take() else {
+            return;
+        };
+        let Some(scene) = self.doc.as_ref().and_then(|d| d.scene.as_ref()) else {
+            return;
+        };
+        let design = &scene.design;
+        let ids = |table: &str| -> Vec<String> {
+            design[table]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let slots: Vec<String> = scene
+            .items
+            .iter()
+            .filter(|i| matches!(i.role.as_str(), "filter" | "beamsplitter"))
+            .map(|i| i.id.clone())
+            .collect();
+        let (dyes, actuators, paths) = (ids("fluorophore"), ids("actuator"), ids("light_path"));
+        let detectors: Vec<String> = design["detector"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["passive"] != true && d["returning"] != true)
+            .filter_map(|d| d["id"].as_str().map(str::to_owned))
+            .collect();
+        let pick = |ui: &mut egui::Ui, label: &str, value: &mut String, options: &[String]| {
+            if value.is_empty() {
+                value.clone_from(options.first().unwrap_or(&String::new()));
+            }
+            ui.horizontal(|ui| {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(value.as_str())
+                    .show_ui(ui, |ui| {
+                        for o in options {
+                            ui.selectable_value(value, o.clone(), o);
+                        }
+                    });
+            });
+        };
+        let (mut open, mut run) = (true, false);
+        egui::Window::new("Filter combinations")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                if paths.is_empty() {
+                    ui.label(
+                        RichText::new("The design needs a [[light_path]] to compare")
+                            .color(DARK.warning),
+                    );
+                }
+                pick(ui, "filter to try", &mut form.slot, &slots);
+                ui.label(RichText::new("as").color(DARK.text_dim));
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for name in &form.filters {
+                            let mut on = form.candidates.contains(name);
+                            if ui.checkbox(&mut on, name).changed() {
+                                if on {
+                                    form.candidates.push(name.clone());
+                                } else {
+                                    form.candidates.retain(|c| c != name);
+                                }
+                            }
+                        }
+                    });
+                let goals: Vec<String> =
+                    ["signal", "signal-to-noise", "crosstalk", "leak", "uptake"]
+                        .map(str::to_owned)
+                        .to_vec();
+                pick(ui, "goal", &mut form.of, &goals);
+                match form.of.as_str() {
+                    "uptake" => {
+                        pick(ui, "actuator", &mut form.actuator, &actuators);
+                        pick(ui, "light path", &mut form.light_path, &paths);
+                    }
+                    "leak" => pick(ui, "detector", &mut form.detector, &detectors),
+                    _ => {
+                        pick(ui, "fluorophore", &mut form.fluorophore, &dyes);
+                        pick(ui, "detector", &mut form.detector, &detectors);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut form.most, true, "most");
+                    ui.radio_value(&mut form.most, false, "least");
+                });
+                let ready =
+                    !form.slot.is_empty() && !form.candidates.is_empty() && !paths.is_empty();
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(format!("Try {} combinations", form.candidates.len())),
+                    )
+                    .clicked()
+                {
+                    run = true;
+                }
+            });
+        if run {
+            let goal = json!({
+                "of": form.of,
+                "fluorophore": form.fluorophore,
+                "detector": form.detector,
+                "actuator": form.actuator,
+                "light_path": form.light_path,
+                "want": if form.most { "most" } else { "least" },
+            });
+            let slots = json!({ form.slot.clone(): form.candidates.clone() });
+            if let Some(doc) = &mut self.doc {
+                doc.start("combinations", json!({ "slots": slots, "goal": goal }));
+            }
+            return;
+        }
+        if open {
+            self.combinations = Some(form);
         }
     }
 
@@ -2025,6 +2215,7 @@ impl App {
             egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 18.0), icon);
         let active = match item.control {
             Control::Action(Action::Rays) => self.show_rays,
+            Control::Action(Action::Colours) => self.view.by_wavelength,
             Control::Action(Action::Live) => self.live.is_some(),
             _ => false,
         };
@@ -2546,6 +2737,13 @@ impl App {
                 .unwrap_or_default();
             self.library_mounts =
                 Some(parts.into_iter().filter(|p| p["type"] == "mount").collect());
+            self.imported_curves = Some(
+                optobench_commands::Registry::standard()
+                    .run("curves", &parameters)
+                    .ok()
+                    .and_then(|v| v["curves"].as_array().cloned())
+                    .unwrap_or_default(),
+            );
         }
         let mut operations = Vec::new();
         egui::ScrollArea::vertical()
@@ -2577,7 +2775,8 @@ impl App {
             Some(scene) => editors::Context::of(&design).with_places(scene),
             None => editors::Context::of(&design),
         }
-        .with_mounts(&design, &library);
+        .with_mounts(&design, &library)
+        .with_curves(self.imported_curves.as_deref().unwrap_or_default());
         let context = match &self.doc {
             Some(doc) => context.with_clearances(doc),
             None => context,
@@ -2739,6 +2938,7 @@ impl App {
         let context = editors::Context::of(&design)
             .with_places(scene)
             .with_mounts(&design, self.library_mounts.as_deref().unwrap_or_default())
+            .with_curves(self.imported_curves.as_deref().unwrap_or_default())
             .with_clearances(doc);
         if self.focus.as_ref().is_some_and(|(t, _)| t == "table") {
             if let Some(board) = crate::board::Board::of(&design, scene) {
@@ -3252,17 +3452,19 @@ impl App {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new(format!("Output of {command}")).strong());
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("output")
-                        .max_height(140.0)
+                        .max_height(180.0)
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(
-                                    serde_json::to_string_pretty(value).unwrap_or_default(),
-                                )
-                                .monospace()
-                                .size(10.5),
-                            );
+                            if !crate::reports::show(ui, command, value) {
+                                ui.label(
+                                    RichText::new(
+                                        serde_json::to_string_pretty(value).unwrap_or_default(),
+                                    )
+                                    .monospace()
+                                    .size(10.5),
+                                );
+                            }
                         });
                 });
             }
@@ -3550,6 +3752,7 @@ impl eframe::App for App {
         self.graph_dialog(&ctx);
         self.new_dialog(&ctx);
         self.add_form(&ctx);
+        self.combinations_form(&ctx);
         self.confirm_write_window(&ctx);
         self.lens_import_dialog(&ctx);
         self.screenshot(&ctx);
@@ -3901,6 +4104,105 @@ mod exit {
             h.query_by_label("Keep this size").is_some(),
             "the board's Properties"
         );
+    }
+
+    #[test]
+    fn light_paths_spectra_and_cubes_in_the_window() {
+        // A cube with ideal filters sends a flat-spectrum lamp up to a sample with a dye; a
+        // camera below. The window chooses the lamp's spectrum, runs the reports, draws the
+        // design's spectra and turns the cube by its handles.
+        let dir = scratch("light-paths");
+        let spectrum = dir.join("lamp.csv");
+        std::fs::write(&spectrum, "Wavelength (nm),Power\n450,1\n500,1\n").expect("written");
+        optobench_commands::Registry::standard()
+            .run(
+                "import-curve",
+                &json!({ "path": spectrum.to_string_lossy(), "name": "lamp", "source": "made up",
+                         "kind": "source", "data_directory": dir.to_string_lossy() }),
+            )
+            .expect("imported");
+        let path = dir.join("bench.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n[table]\npitch = 25.0\n\
+             [[source]]\nid = \"S1\"\nkind = \"collimated\"\nwavelength_um = 0.47\npower_w = 0.001\ndiameter = 1.0\nrings = 2\nhole = [0, 0]\nheight = 75.0\naxis = [1, 0, 0]\n\
+             [[cube]]\nid = \"C\"\nhole = [4, 0]\nheight = 75.0\naxis = [0, 0, 1]\nexcitation_port = [-1, 0, 0]\n\
+             exciter = { coating = { pass_um = [[0.45, 0.49]] } }\nbeamsplitter = { coating = { pass_um = [[0.5, \"inf\"]] } }\nemitter = { coating = { pass_um = [[0.51, 0.6]] } }\n\
+             [[element]]\nid = \"SA\"\nkind = \"sample\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, 1]\nlayers = [ { thickness = 0.1, material = 1.33 } ]\n\
+             [[detector]]\nid = \"cam\"\nhole = [4, 0]\nheight = -25.0\naxis = [0, 0, -1]\nsize = [20, 20]\npixels = [8, 8]\n\
+             [[light_path]]\nid = \"imaging\"\nsources = [\"S1\"]\npurpose = \"image\"\n\
+             [[fluorophore]]\nid = \"dye\"\nsource = \"made up\"\nquantum_yield = 0.5\none_photon_cross_section_cm2 = [[0.44, 1e-16], [0.5, 1e-16]]\nemission = [[0.51, 1.0], [0.55, 1.0]]\nconcentrations = [ { sample = \"SA\", layer = 1, micromolar = 1.0 } ]\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        let written = || std::fs::read_to_string(&path).expect("read");
+        // The source's light: the imported spectrum, from its Properties.
+        h.state_mut().focus = Some(("source".into(), "S1".into()));
+        h.step();
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| c.value().is_some_and(|v| v.contains("one wavelength")))
+            .expect("the light's list")
+            .click();
+        h.step();
+        h.step();
+        click(&mut h, "lamp");
+        assert!(
+            written().contains("spectrum_table = { curve = \"lamp\" }"),
+            "{}",
+            written()
+        );
+        assert!(!written().contains("wavelength_um"), "{}", written());
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // Separation, as a table.
+        click(&mut h, "Separation");
+        let output = h.state().doc.as_ref().and_then(|d| d.output.clone());
+        let (command, value) = output.expect("an output");
+        assert_eq!(command, "separation");
+        assert!(value["paths"][0]["fluorophores"][0]["excitations_per_s"].as_f64() > Some(0.0));
+        assert!(
+            h.query_by_label("imaging (image)").is_some(),
+            "drawn as a table"
+        );
+        // The design's spectra as a graph.
+        h.state_mut()
+            .doc
+            .as_mut()
+            .expect("a design")
+            .draw_graphs(&["spectra".to_owned()]);
+        settle(&mut h);
+        let titles: Vec<String> = h
+            .state()
+            .doc
+            .as_ref()
+            .map(|d| d.graphs.iter().map(|g| g.graph.title.clone()).collect())
+            .unwrap_or_default();
+        assert!(
+            titles.contains(&"Spectra of the design".to_owned()),
+            "{titles:?}"
+        );
+        // The cube turned by its handles: a quarter turn about Z, its ports with it.
+        let scene = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.clone())
+            .expect("a scene");
+        let exciter = scene.items.iter().position(|i| i.id == "C_exciter");
+        let moving = super::movable(&scene, exciter, None).expect("a cube moves");
+        assert_eq!(moving.group.as_deref(), Some("C"));
+        assert_eq!(moving.anchor, [100.0, 0.0, 75.0]);
+        assert_eq!(moving.items.len(), 3);
+        let steps = [(crate::moving::Handle::Turn(2), 90.0)];
+        let ops = crate::editors::moved_group(&moving.members, 25.0, moving.anchor, &steps);
+        h.state_mut().apply(ops);
+        settle(&mut h);
+        assert!(
+            written().contains("excitation_port = [0, -1, 0]"),
+            "{}",
+            written()
+        );
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
     }
 
     #[test]

@@ -208,6 +208,8 @@ pub struct RayPath {
     pub direction: V3,
     /// 0 for a launched ray, more for rays split off.
     pub generation: u64,
+    /// Its vacuum wavelength (µm): a band's middle, for one that carries a spectrum.
+    pub wavelength: f64,
 }
 
 /// The last trace.
@@ -323,6 +325,7 @@ impl Trace {
                         end: text(r, "end"),
                         direction: v3(&r["direction"]).unwrap_or([0.0; 3]),
                         generation: r["generation"].as_u64().unwrap_or(0),
+                        wavelength: r["wavelength_um"].as_f64().unwrap_or(0.55),
                     })
                     .collect()
             })
@@ -501,6 +504,11 @@ impl Document {
                 | "curves"
                 | "materials"
                 | "graph"
+                | "illumination"
+                | "leak"
+                | "fluorescence"
+                | "separation"
+                | "combinations"
         );
         if let (true, Some(data), Some(p)) =
             (uses_data, &self.data_directory, parameters.as_object_mut())
@@ -552,6 +560,9 @@ impl Document {
                 }
             }
             "parts" | "curves" | "materials" => Ok(json!({})),
+            "illumination" | "leak" | "fluorescence" | "separation" | "combinations" => {
+                Ok(json!({ "path": path }))
+            }
             "graph" => Ok(json!({ "path": path, "of": "spot" })),
             "edit" | "clearance" => Ok(json!({ "path": path })),
             "import-part" | "import-curve" | "import-material" | "import-fluorophore" => {
@@ -841,6 +852,16 @@ impl Document {
                         launched
                     ),
                 });
+                // What the trace warns of: curves met outside their range or angle, light
+                // that is polarised against an average curve, slides with little room.
+                for warning in value["warnings"].as_array().into_iter().flatten() {
+                    if let Some(text) = warning.as_str() {
+                        self.messages.push(Message {
+                            error: false,
+                            text: format!("warning: {text}"),
+                        });
+                    }
+                }
                 if let Some(scene) = &mut self.scene {
                     scene.dofs = value["dofs"].as_array().cloned().unwrap_or_default();
                 }
