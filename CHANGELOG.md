@@ -3,6 +3,23 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.18.0 (2026-12-02)
+
+- M21's exit check: a layout with two filter cubes and a stimulation path, built in the
+  window, gives the light at the sample, the leak onto the camera and each dye's signal as
+  the curves folded by hand (1e-9; a window test); the corpus filter sets give the numbers
+  in the milestone again with `leak`, to 0.01 OD.
+- Fixed: a dye's emission table, relative photons per nm, was interpolated in power between
+  its points, and its bands weighed by its points alone; a dye partly in an emitter's band
+  was off by up to 1e-4.
+- Fixed: light between reflectors that face each other (a mirror across filters that reflect
+  what they do not pass) split without end and ran out of memory. A ray now splits into at
+  most 256 branches; the rest is followed no further, booked as `unfollowed_w`, and said.
+- `leak` warns when the light left below its cutoff could change a leak (a tenth of it or
+  more), with the cutoff to lower.
+- The edits the window sends (`edit`) add, change and remove `[[fluorophore]]`,
+  `[[actuator]]` and `[[light_path]]` entries.
+
 ## 0.17.0 (2026-12-02)
 
 - M21h, the window: rays coloured by wavelength (View › Colour by Wavelength); the

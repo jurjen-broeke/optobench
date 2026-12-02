@@ -289,7 +289,7 @@ fn excite(
     Ok(out)
 }
 
-/// An emission spectrum as power per nm, from relative photons per nm.
+/// An emission spectrum of relative photons per nm, linear between its points in photons.
 fn emission_spectrum(
     emission: &optobench_materials::Spectrum,
     origin: &str,
@@ -297,10 +297,7 @@ fn emission_spectrum(
     let optobench_materials::Spectrum::Table(rows) = emission else {
         return None;
     };
-    SourceSpectrum::new(
-        rows.iter().map(|&(w, v)| (w, v / w)).collect(),
-        origin.to_owned(),
-    )
+    SourceSpectrum::of_photons(rows.clone(), origin.to_owned())
 }
 
 /// The greatest NA of the ideal objectives of a system, if it has any.
@@ -389,6 +386,24 @@ pub fn fluorescence(
         .flatten()
         .ok_or("an emission spectrum without bands")?;
     let bands = built.system.bands();
+    // Each band's share of the power by the nodes its rays carry, so that the photons, linear
+    // between the spectrum's points, add up by the trapezium rule over those nodes.
+    let weights: Vec<f64> = (0..count)
+        .map(|k| {
+            let band = &bands[start + k];
+            band.wavelengths
+                .iter()
+                .zip(&band.widths)
+                .map(|(w, d)| emission.at(*w) * d)
+                .sum()
+        })
+        .collect();
+    let whole: f64 = weights.iter().sum();
+    let lines: Vec<(f64, f64)> = lines
+        .iter()
+        .zip(&weights)
+        .map(|(&(w, _), p)| (w, p / whole))
+        .collect();
     // Watts per photon and second: Σ shares h ν over every node, weighted so photons add up.
     // The power's share at each node over its photon energy are the photons per watt.
     let per_watt: f64 = (0..count)

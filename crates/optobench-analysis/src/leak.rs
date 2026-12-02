@@ -119,6 +119,9 @@ pub struct Leak {
     pub rays: usize,
     /// Reflections not followed, below the cutoff (W), both traces.
     pub below_cutoff: f64,
+    /// Light split off past the most branches a ray may make, not followed (W), both
+    /// traces.
+    pub unfollowed: f64,
     /// Light outside the curves it met (W), both traces.
     pub outside_curves: f64,
 }
@@ -379,6 +382,7 @@ pub fn leak(scene: &Scene, source: usize, settings: &LeakSettings) -> Result<Lea
         scattering,
         rays: first.len() + second.len(),
         below_cutoff: ledger.below_cutoff + second_ledger.below_cutoff,
+        unfollowed: ledger.unfollowed + second_ledger.unfollowed,
         outside_curves: ledger.outside_curves + second_ledger.outside_curves,
     })
 }

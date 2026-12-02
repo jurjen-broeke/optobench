@@ -27,7 +27,17 @@ fn error(message: impl Into<String>) -> EditError {
 }
 
 /// The tables whose entries are edited by id.
-const WITH_ID: &[&str] = &["element", "source", "detector", "proxy", "group", "cube"];
+const WITH_ID: &[&str] = &[
+    "element",
+    "source",
+    "detector",
+    "proxy",
+    "group",
+    "cube",
+    "fluorophore",
+    "actuator",
+    "light_path",
+];
 /// The tables whose entries are edited by index.
 const BY_INDEX: &[&str] = &["merit"];
 
@@ -486,6 +496,27 @@ mod tests {
         )
         .expect("edits");
         assert!(!gone.contains("[[element]]"));
+        // Light paths, actuators and dyes are entries with ids too (M21).
+        let paths = edit(
+            LAYOUT,
+            &[
+                json!({"op": "add", "table": "light_path", "entry": {"id": "imaging", "sources": ["L1"], "purpose": "image"}}),
+                json!({"op": "add", "table": "actuator", "entry": {"id": "opsin", "curve": "action"}}),
+                json!({"op": "set", "table": "light_path", "id": "imaging", "key": "purpose", "value": "stimulate"}),
+            ],
+        )
+        .expect("edits");
+        assert!(
+            paths.contains("[[light_path]]\nid = \"imaging\"")
+                && paths.contains("purpose = \"stimulate\""),
+            "{paths}"
+        );
+        let gone = edit(
+            &paths,
+            &[json!({"op": "remove", "table": "actuator", "id": "opsin"})],
+        )
+        .expect("edits");
+        assert!(!gone.contains("[[actuator]]"), "{gone}");
     }
 
     #[test]

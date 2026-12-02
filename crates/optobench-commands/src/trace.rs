@@ -109,6 +109,18 @@ pub(crate) fn range_warnings(scene: &optobench_scene::Scene, small: f64) -> Vec<
         .collect()
 }
 
+/// A warning when rays split into more branches than they may and light was left
+/// unfollowed (`unfollowed_w`), as between reflectors facing each other.
+pub(crate) fn unfollowed_warning(unfollowed: f64, launched: f64) -> Option<String> {
+    (unfollowed > 0.0).then(|| {
+        format!(
+            "rays split into more than {} branches each and {:.3e} of the launched light was not followed (`unfollowed_w`): do reflectors face each other, such as a mirror across filters that reflect what they do not pass?",
+            optobench_trace::nonsequential::DEFAULT_BRANCH_LIMIT,
+            unfollowed / launched.max(f64::MIN_POSITIVE),
+        )
+    })
+}
+
 /// How far from its own angle a curve without an effective index may be met before
 /// `trace` warns (degrees).
 const CURVE_ANGLE_LIMIT: f64 = 5.0;
@@ -485,6 +497,7 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
         "warnings": range_warnings(&scene, small)
             .into_iter()
             .chain(curve_warnings(&traced))
+            .chain(unfollowed_warning(ledger.unfollowed, ledger.launched))
             .collect::<Vec<_>>(),
         "embedded": crate::embed::compare(&source, data.as_deref())?,
         "layers": traced.layers.iter().map(|l| json!({
@@ -513,6 +526,9 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
     // On a table layout: where alignment irises go on the bench.
     if let Some(irises) = crate::irises::alignment(&source, &scene, &built, &traced) {
         result["alignment_irises"] = irises;
+    }
+    if ledger.unfollowed > 0.0 {
+        result["ledger"]["unfollowed_w"] = json!(ledger.unfollowed);
     }
     if let Some(n) = parameters.get("ray_paths") {
         let n = n.as_u64().ok_or_else(|| {
