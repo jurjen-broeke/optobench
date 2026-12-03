@@ -3,6 +3,15 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.22.0 (2026-12-03)
+
+- M23, the browser by the toolbar's categories:
+  - Optics has subsections Lenses, Filters, Mirrors and Microscopy, each with its count
+    (0 when empty) and a box that shows or hides all of it, overriding the items' own
+    boxes.
+  - A filter cube is one entry under Filters, with its optics beneath it.
+  - Irises and tubes join a sidecar's CAD bodies under Mechanics.
+
 ## 0.21.0 (2026-12-03)
 
 - M22c: a sample's dyes in its Properties. It lists them with their concentration per layer,
