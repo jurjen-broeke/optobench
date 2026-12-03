@@ -16,6 +16,11 @@ With the user (2026-12-03):
 
 - The toolbar's categories become subcategories under Optics in the browser: lenses under
   Lenses, filters, beamsplitters and filter cubes under Filters, and so on
+- An empty subsection stays, with a count of 0, as a placeholder for what can be added (Q1)
+- Each subsection has a show/hide box for all of its items at once. Each item's own box
+  stays. The subsection's box overrides them: it shows or hides every item in it, whatever
+  each was set to; afterwards each item can be toggled again on its own (Q2)
+- Sources and Detectors stay sections of their own: they are not optics (Q3)
 
 ## What is there
 
@@ -44,9 +49,11 @@ Checked in the code (0.21.0, 2026-12-03):
       beneath it. Selecting the cube selects it as a whole for Move.
 - [ ] Sources, Detectors and Mechanics (irises and tubes) stay sections of their own, named
       as the toolbar names them.
-- [ ] Each subsection shows its count. An empty one is left out (Q1).
-- [ ] The show/hide boxes, selection and Remove work as before; a subsection's box shows or
-      hides all of it (Q2).
+- [ ] Each subsection shows its count; an empty one stays, with 0 (Q1).
+- [ ] A subsection's show/hide box shows or hides all of its items, overriding their own
+      boxes; each item's box still toggles it alone afterwards. The subsection's box shows
+      as mixed when its items differ (Q2).
+- [ ] Selection and Remove work as before.
 
 ## Checks
 
@@ -54,15 +61,13 @@ Checked in the code (0.21.0, 2026-12-03):
   - with one item of each type the Add controls offer, every item is listed under its
     toolbar category;
   - a cube is one entry with its three optics beneath it;
-  - hiding a subsection hides its items in the view and nothing else.
+  - hiding a subsection hides all of its items in the view, those shown and those already
+    hidden alike, and nothing else; showing it shows them all; one item toggled afterwards
+    changes that item alone;
+  - an empty subsection is listed with 0.
 - [ ] Every existing window test still passes.
 
 ## Open questions
 
-- **Q1** Should an empty subsection be left out, or shown with a count of 0 as a hint of what
-  can be added?
-- **Q2** Should a subsection have a show/hide box of its own, for all of its items at once?
-- **Q3** Should Sources and Detectors move under Optics too, so the browser mirrors the
-  toolbar exactly, or stay as sections of their own (the proposal)?
-- Names to pass `cargo xtask naming` and the read-aloud check: the subsections' names, which
-  are the toolbar's.
+None open. Names to pass `cargo xtask naming` and the read-aloud check: the subsections'
+names, which are the toolbar's.
