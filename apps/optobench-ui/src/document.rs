@@ -213,6 +213,8 @@ pub struct RayPath {
     pub generation: u64,
     /// Its vacuum wavelength (µm): a band's middle, for one that carries a spectrum.
     pub wavelength: f64,
+    /// The source it comes from (its id; M22b).
+    pub source: String,
 }
 
 /// The last trace.
@@ -330,6 +332,7 @@ impl Trace {
                         direction: v3(&r["direction"]).unwrap_or([0.0; 3]),
                         generation: r["generation"].as_u64().unwrap_or(0),
                         wavelength: r["wavelength_um"].as_f64().unwrap_or(0.55),
+                        source: text(r, "source"),
                     })
                     .collect()
             })

@@ -72,6 +72,8 @@ fn empty() -> Scene {
         thermal: Vec::new(),
         tolerances: Vec::new(),
         light_paths: Vec::new(),
+        off: Vec::new(),
+        notes: Vec::new(),
         actuators: Vec::new(),
     }
 }

@@ -42,6 +42,11 @@
 //!                                   # width the transform-limited FWHM; shape "sech2"
 //!                                   # (default) or "gaussian"; prechirp optional
 //! at = 0.0                          # planar; table: hole = [0, 0], height = 75, axis = [1, 0, 0]
+//! enabled = true                    # optional (M22b): false turns it off; it is then not
+//!                                   # traced and adds to nothing, its light paths keep their
+//!                                   # other sources, and the results say so
+//! ray_colour = "end"                # optional, for the window: its rays coloured by how
+//!                                   # they ended ("end", default) or by "wavelength"
 //!
 //! # Other kinds (angle_rings: optional angular sampling, default 3; led 4):
 //! #   gaussian: waist_diameter (1/e² diameter at the source, mm), m_squared (≥ 1, default 1)
@@ -630,6 +635,47 @@ fn board(table: &Table) -> Result<(), FileError> {
     }
 }
 
+/// Whether a `[[source]]` entry is turned on (`enabled`, default true; M22b), and checks
+/// its `ray_colour` (`"end"` or `"wavelength"`, for the window).
+pub(crate) fn source_enabled(item: &Item) -> Result<bool, FileError> {
+    if let Some(colour) = item.table.get("ray_colour") {
+        if !matches!(colour.as_str(), Some("end" | "wavelength")) {
+            return Err(error(format!(
+                "{}: `ray_colour` is \"end\" (how each ray ended) or \"wavelength\"",
+                item.context
+            )));
+        }
+    }
+    match item.table.get("enabled") {
+        None => Ok(true),
+        Some(Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(error(format!(
+            "{}: `enabled` is true or false",
+            item.context
+        ))),
+    }
+}
+
+/// Puts a source read from `item` in `scene`, or, turned off, among `scene.off` with a
+/// note (M22b); its DOFs only when it is on.
+pub(crate) fn add_source(
+    scene: &mut Scene,
+    item: &Item,
+    source: Source,
+    dofs: Vec<Dof>,
+) -> Result<(), FileError> {
+    if source_enabled(item)? {
+        scene.sources.push(source);
+        scene.dofs.extend(dofs);
+    } else {
+        scene
+            .notes
+            .push(format!("source `{}` is turned off: not traced", source.id));
+        scene.off.push(source.id);
+    }
+    Ok(())
+}
+
 /// A `[[source]]` entry, in either kind of file. `placement_keys` are the keys that
 /// place it (checked by the caller); `frame` is where it was placed.
 pub(crate) fn source(
@@ -665,6 +711,8 @@ pub(crate) fn source(
         "polarization",
         "pulse",
         "dof",
+        "enabled",
+        "ray_colour",
     ];
     let allowed: Vec<&str> = common
         .iter()
@@ -2177,6 +2225,8 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
         thermal: Vec::new(),
         tolerances: Vec::new(),
         light_paths: Vec::new(),
+        off: Vec::new(),
+        notes: Vec::new(),
         actuators: Vec::new(),
     };
 
@@ -2204,16 +2254,15 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             frame = Frame::new(frame.origin(), -z, x)
                 .ok_or_else(|| error(format!("{}: degenerate frame", item.context)))?;
         }
-        scene.sources.push(source(
+        let read = source(
             &item,
             &with(position, &["offset", "reversed"]),
             frame,
             lookups.spectra,
-        )?);
+        )?;
         let target = Target::Source(item.text("id")?.to_owned());
-        scene
-            .dofs
-            .extend(dofs(&item, &target, &frame, false, frame.origin())?);
+        let moves = dofs(&item, &target, &frame, false, frame.origin())?;
+        add_source(&mut scene, &item, read, moves)?;
     }
 
     for item in &elements {
@@ -2684,7 +2733,9 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
             .extend(dofs(&item, &target, &frame, false, frame.origin())?);
     }
     scene.actuators = actuators(&root, lookups.spectra)?;
-    scene.light_paths = light_paths(&root, &scene)?;
+    let (paths, notes) = light_paths(&root, &scene)?;
+    scene.light_paths = paths;
+    scene.notes.extend(notes);
     scene.fluorophores = fluorophores(&root, &scene)?;
     check_dofs(&scene)?;
     scene.tolerances = crate::tolerance::tolerances(&root, &scene, &[])?;
@@ -2727,11 +2778,15 @@ pub(crate) fn returning(item: &Item) -> Result<bool, FileError> {
 const AVOGADRO: f64 = 6.022_140_76e23;
 
 /// The `[[light_path]]` entries.
+/// The `[[light_path]]` entries, without the sources turned off; a path whose sources are
+/// all off is left out, with a note (M22b).
 pub(crate) fn light_paths(
     root: &Table,
     scene: &Scene,
-) -> Result<Vec<optobench_scene::LightPath>, FileError> {
+) -> Result<(Vec<optobench_scene::LightPath>, Vec<String>), FileError> {
     let mut out: Vec<optobench_scene::LightPath> = Vec::new();
+    let mut notes = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     for item in items(root, "light_path")? {
         check_keys(
             item.table,
@@ -2739,12 +2794,13 @@ pub(crate) fn light_paths(
             &item.context,
         )?;
         let id = item.text("id")?.to_owned();
-        if out.iter().any(|p| p.id == id) {
+        if ids.contains(&id) {
             return Err(error(format!(
                 "{}: a second light path `{id}`",
                 item.context
             )));
         }
+        ids.push(id.clone());
         let names = |key: &str| -> Result<Vec<String>, FileError> {
             match item.table.get(key) {
                 None => Ok(Vec::new()),
@@ -2773,10 +2829,14 @@ pub(crate) fn light_paths(
         }
         if let Some(wrong) = sources
             .iter()
-            .find(|s| !scene.sources.iter().any(|x| x.id == **s))
+            .find(|s| !scene.sources.iter().any(|x| x.id == **s) && !scene.off.contains(s))
         {
             return Err(error(format!("{}: no source `{wrong}`", item.context)));
         }
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|s| !scene.off.contains(s))
+            .collect();
         let detectors = names("detectors")?;
         if let Some(wrong) = detectors.iter().find(|d| {
             !scene
@@ -2795,6 +2855,12 @@ pub(crate) fn light_paths(
                 item.context
             )));
         }
+        if sources.is_empty() {
+            notes.push(format!(
+                "light path `{id}` is left out: its sources are all turned off"
+            ));
+            continue;
+        }
         out.push(optobench_scene::LightPath {
             id,
             sources,
@@ -2802,7 +2868,7 @@ pub(crate) fn light_paths(
             detectors,
         });
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 /// The `[[actuator]]` entries.

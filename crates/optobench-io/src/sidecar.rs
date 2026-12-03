@@ -900,6 +900,8 @@ pub fn read_with_step(
         thermal: Vec::new(),
         tolerances: Vec::new(),
         light_paths: Vec::new(),
+        off: Vec::new(),
+        notes: Vec::new(),
         actuators: Vec::new(),
     };
     let mut tagged = vec![false; bodies.len()];
@@ -1277,16 +1279,10 @@ pub fn read_with_step(
     let position = ["position", "axis", "frame"];
     for item in items(&root, "source")? {
         let frame = placement_frame(&item, bodies)?;
-        scene.sources.push(crate::scene_file::source(
-            &item,
-            &position,
-            frame,
-            lookups.spectra,
-        )?);
+        let read = crate::scene_file::source(&item, &position, frame, lookups.spectra)?;
         let target = Target::Source(item.text("id")?.to_owned());
-        scene
-            .dofs
-            .extend(dofs(&item, &target, &frame, false, frame.origin())?);
+        let moves = dofs(&item, &target, &frame, false, frame.origin())?;
+        crate::scene_file::add_source(&mut scene, &item, read, moves)?;
     }
     for item in items(&root, "detector")? {
         check_keys(
