@@ -204,12 +204,13 @@ pub struct Outcome {
 /// Each criterion's residuals for a traced scene (`None` where it cannot be measured).
 fn criterion_residuals(
     criteria: &[Criterion],
+    scene: &Scene,
     traced: &optobench_scene::SceneTrace,
 ) -> Vec<Option<Vec<f64>>> {
     criteria
         .iter()
         .map(|c| {
-            residuals(std::slice::from_ref(&c.merit), traced)
+            residuals(std::slice::from_ref(&c.merit), scene, traced)
                 .ok()
                 .map(|mut r| r.remove(0))
         })
@@ -271,7 +272,7 @@ pub fn evaluate(
         Ok(t) => t,
         Err(e) => return fail(e.to_string()),
     };
-    let residuals = criterion_residuals(&tolerancing.criteria, &traced);
+    let residuals = criterion_residuals(&tolerancing.criteria, &current, &traced);
     let values: Vec<Option<f64>> = residuals
         .iter()
         .map(|r| r.as_deref().map(magnitude))

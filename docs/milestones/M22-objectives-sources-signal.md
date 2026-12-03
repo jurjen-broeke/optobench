@@ -1,6 +1,6 @@
 # M22 Objectives, sources and the signal
 
-Drafted 2026-12-03, started the same day; M22a and M22b done the same day. Asked for by the user after building
+Drafted 2026-12-03, started the same day; M22a, M22b and M22c done the same day. Asked for by the user after building
 layouts in the window (0.18.0):
 
 - an objective that shows which way it faces and where its back aperture is, given by
@@ -36,6 +36,8 @@ With the user (2026-12-02 and 2026-12-03):
   milestone is written first
 - Q1 (2026-12-03): the pupil at the shoulder is a fair estimate where the user gives no
   `pupil_distance`; not always right, but close for most objectives
+- Q3 (2026-12-03): `irradiance` from the RMS radius; and the graphs interpolated, so that
+  they show a beam's shape rather than which pixels its rays fell in
 
 ## Scope
 
@@ -162,27 +164,56 @@ Done 2026-12-03.
 
 ## M22c Fluorescence at the sample, and the merits
 
-- [ ] **Fluorescence on the sample.** A Fluorescence section in a sample's Properties lists
-      its dyes, with a concentration per layer. It adds one from an imported table, from
-      FPbase (`fpbase`), or as a test dye
-- [ ] **A test dye** is made from typed values and marked as made-up:
-  - excitation and emission peaks and widths, as Gaussians in wavelength;
-  - a quantum yield and an extinction coefficient.
+Done 2026-12-03.
 
-  For checking a filter set before the real dyes are at hand
-- [ ] **The response to wavelength.** A graph per detector: the share of light emitted at
-      each wavelength that the detector counts. It folds the collection cone, every filter
-      and beamsplitter on the way, and the detector's quantum efficiency. A dye's signal is
-      its emission spectrum weighted by this graph
-- [ ] **Merit terms:**
-  - `signal`: a dye's fluorescence on a detector (photons/s; `dye`, optional, default
-    all), or the sum over a light path's detectors;
-  - `irradiance`: the peak irradiance in a sample layer (W/mm²). As peak irradiance is not
-    smooth enough for the optimiser, it is taken from the beam's RMS radius at the layer.
+- [x] **Fluorescence on the sample.** A Fluorescence section in a sample's Properties:
+  - it lists the sample's dyes with their concentration in each layer (µM, editable), and
+    takes one out of a layer;
+  - it adds the design's other dyes to the sample's last layer at 1 µM;
+  - it adds a test dye (below);
+  - it imports one from a file, FPbase's JSON or a table of spectra. A table asks for its
+    quantum yield, extinction coefficient and source. The source's terms are shown first
+    (`import-fluorophore`), and the dye goes into the design and the sample.
+- [x] **A test dye**, made up and marked so: `gaussian = { excitation_nm = [peak, FWHM],
+      emission_nm = [peak, FWHM] }` on a `[[fluorophore]]`, with its quantum yield and
+      extinction coefficient as for any dye (the window starts at 488/30, 515/40, 0.8 and
+      50 000). The reader writes the Gaussians as tables every nm out to 3 FWHM either side;
+      without a `source` it says it is made up
+- [x] **The response to wavelength** (`graph`, `of = "response"`;
+      `optobench_analysis::response`):
+  - **Method:** a point in the sample emits a spectrum flat in photons into the cone the
+    objective takes in, carried in bands, so that every filter and beamsplitter acts on
+    every wavelength. At each node the graph gives what arrives per nm over what was emitted
+    per nm, times the quantum efficiency.
+  - **Where it emits:** by default the first layer that holds a dye, 1 µm in, on the
+    sample's axis. `sample`, `layer`, `depth_mm` and `range_nm` change that.
+  - **Dyes:** each dye's emission is drawn relative to it, and the notes give the share of
+    its photons counted.
+- [x] **Merit terms**, both maximised, both scored against their own value where the
+      design stands (`optobench_optimize::prepare`):
+  - **`signal`:** the fluorescence photons per second a detector counts, of one dye
+    (`fluorophore`) or of all, from every source that is on. Residual: the value where the
+    design stands over the value now.
+  - **`irradiance`:** the light going into a sample across `depth_mm` from its first face,
+    with no detector. It is P / (π ⟨r²⟩) from the RMS radius about the centroid, which is a
+    Gaussian beam's peak (Q3). Residual: √(start / now), which falls with the RMS radius.
 
-  Both are maximised. Residual: 1 − value / reference, where the reference is the value
-  with no losses (the launched light, perfectly focused or collected)
-- [ ] **The rest of the M21 exit:** light paths and actuators added and edited in the window
+  `optimize` reports both values where the design stands and where it ends (`start_value`,
+  `end_value`). Neither is a tolerancing criterion. The window's Add a term offers both
+- [x] **The rest of the M21 exit:** the browser lists light paths, actuators and dyes, and
+      adds light paths (to image or to stimulate, with the first source) and actuators
+      (from imported action spectra). Properties edits them: a light path's sources and
+      detectors as check boxes, its purpose as a choice, an actuator's curve from the
+      imported ones
+- [x] **Smoother graphs** (asked for with Q3):
+  - **Irradiance map:** each ray's power is spread as a Gaussian of 0.7 of the rays'
+    typical spacing (the median nearest-neighbour distance), at least half a pixel, cut at
+    4σ. That is even to about 1e-4 on a grid of rays, while an edge blurs by about σ. Each
+    ray's share on the detector adds up to its power. `smooth = false` gives the pixels as
+    counted.
+  - **Window:** maps are drawn with linear interpolation between cells, not as hard
+    squares.
+  - **Spot diagram:** it now colours each ray by the source that launched it.
 
 ## Order
 
@@ -203,15 +234,30 @@ Made-up values, closed forms and literature only.
 - [x] b: a source turned off traces as the design without it; each ray's source is the one
       that launched it, through splits (`tests/sources_on_and_off.rs`, and the window test
       `each_source_is_shown_hidden_turned_off_and_coloured_on_its_own`)
-- [ ] c: the response to wavelength against the curves folded by hand (1e-9); a test dye's
-      Gaussians against their closed form; `signal` equals `fluorescence`; `irradiance`
-      against a Gaussian beam's closed form at and off its waist
+- [x] c: the response to wavelength against the curves folded by hand:
+  - without filters it is (1 − cos θ) / 2 (1e-9);
+  - an ideal bandpass keeps it inside and stops it outside;
+  - a constant quantum efficiency scales it;
+  - a Gaussian dye keeps erf(a / (σ √2)) through the band, to 2e-3 (the trapezium and the
+    filter's edges between nodes).
+
+  Further checks:
+  - the test dye's rows against the Gaussian's closed form (1e-15);
+  - `signal` equals `fluorescence`'s signal (1e-12);
+  - `irradiance` equals P / (π ⟨r²⟩) of the launched rays for a collimated beam, rather
+    than a Gaussian beam's closed form: the traced Gaussian source samples its rings, so
+    the mean is the rays' own;
+  - Optimise brings a sample to the design focus by `irradiance` to 1 µm;
+  - the spread map is even to 0.1 % across an evenly filled disc and keeps its power to
+    1e-12.
+
+  Tests: `tests/response.rs`, `tests/merit_signal_irradiance.rs`, `graph` and the window
+  test `a_sample_gets_its_dyes_and_the_design_its_light_paths_merits_and_response_in_the_window`
 
 ## Open questions
 
 - **Q2** Should the barrel clip rays (vignetting by the nose and the body), or stay a drawing?
-- **Q3** `irradiance` from the beam's RMS radius, or from the irradiance map's peak with a
-  smoothing kernel?
 - Names to pass `cargo xtask naming` and the read-aloud check when they are added:
   `magnification`, `tube_lens`, `parfocal_distance`, `front_diameter`,
-  `part-from-objective`, `enabled`, `ray_colour`, `signal`, `irradiance`.
+  `part-from-objective`, `enabled`, `ray_colour`, `signal`, `irradiance`, `gaussian`,
+  `response`, `smooth`.

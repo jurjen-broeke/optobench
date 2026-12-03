@@ -46,6 +46,7 @@ const KINDS: &[&str] = &[
     "tolerance-yield",
     "curve",
     "detector-spectrum",
+    "response",
     "spectra",
     "spectra-od",
 ];
@@ -509,6 +510,42 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
             };
             Ok(graphs::design_spectra(&scene, range, kind == "spectra-od"))
         }
+        "response" => {
+            let detector = detector_of(parameters, &scene, &path)?;
+            let mut settings = optobench_analysis::response::ResponseSettings {
+                sample: text(parameters, "sample")?.map(str::to_owned),
+                ..Default::default()
+            };
+            if let Some(v) = parameters.get("layer") {
+                settings.layer = Some(
+                    v.as_u64()
+                        .filter(|l| *l >= 1)
+                        .ok_or_else(|| invalid("`layer` counts from 1"))?
+                        as usize,
+                );
+            }
+            if let Some(v) = parameters.get("depth_mm") {
+                settings.depth = Some(
+                    v.as_f64()
+                        .ok_or_else(|| invalid("`depth_mm` is a number"))?,
+                );
+            }
+            if let Some(v) = parameters.get("range_nm") {
+                settings.range = v
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .and_then(|a| Some((a[0].as_f64()? / 1e3, a[1].as_f64()? / 1e3)))
+                    .filter(|(low, high)| *low > 0.0 && high > low)
+                    .ok_or_else(|| invalid("`range_nm` is [from, to] in nm"))?;
+            }
+            let r = optobench_analysis::response::response(
+                &scene,
+                &scene.detectors[detector].id,
+                &settings,
+            )
+            .map_err(|e| fail(e.to_string()))?;
+            Ok(graphs::response(&scene, &r))
+        }
         "detector-spectrum" => {
             let detector = detector_of(parameters, &scene, &path)?;
             let trace = scene.trace().map_err(|e| fail(e.to_string()))?;
@@ -527,8 +564,13 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
                     .ok_or_else(|| fail(format!("fewer than two rays reach `{id}`"))),
                 "spot" => graphs::spot(&scene, &trace, detector)
                     .ok_or_else(|| fail(format!("no detector `{id}`"))),
-                _ => graphs::irradiance(&scene, &trace, detector)
-                    .ok_or_else(|| fail(format!("no detector `{id}`"))),
+                _ => graphs::irradiance(
+                    &scene,
+                    &trace,
+                    detector,
+                    !matches!(parameters.get("smooth"), Some(Value::Bool(false))),
+                )
+                .ok_or_else(|| fail(format!("no detector `{id}`"))),
             }
         }
         "gaussian" => {
@@ -573,7 +615,12 @@ fn file_name(path: &str) -> String {
 /// - `psf-axial`, `psf-lateral`, `psf-section`, `psf-wavefront`: the PSF (`source`,
 ///   `detector`, `polarization`, `samples`, `axial`, `lateral`, `points`; `section` as
 ///   [columns, rows]);
-/// - `focus`, `spot`, `irradiance`: the trace at `detector`;
+/// - `focus`, `spot`, `irradiance`: the trace at `detector`; `irradiance` smoothed, each
+///   ray spread over a Gaussian of 0.7 of the rays' spacing, unless `smooth` is false;
+/// - `response`: of the light emitted at each wavelength at a point in a sample, the share
+///   `detector` counts (`sample`, `layer`, `depth_mm` into it, `range_nm`; default the
+///   first sample, the first layer with a dye, 1 µm, 350 to 900 nm), each dye's emission
+///   drawn for comparison (M22c);
 /// - `detector-spectrum`: the spectral power on `detector`, per source with a continuous
 ///   spectrum (single wavelengths are in its notes);
 /// - `spectra`, `spectra-od`: everything of the design that acts by wavelength, sources,
@@ -620,7 +667,15 @@ pub(crate) fn graph(parameters: &Parameters) -> Result<Value, CommandError> {
     keys.extend_from_slice(crate::heating::HEATING_KEYS);
     keys.push("extent_mm");
     keys.extend_from_slice(crate::tolerance::TOLERANCE_KEYS);
-    keys.extend_from_slice(&["criterion", "curves", "range_nm"]);
+    keys.extend_from_slice(&[
+        "criterion",
+        "curves",
+        "range_nm",
+        "smooth",
+        "sample",
+        "layer",
+        "depth_mm",
+    ]);
     keys.sort_unstable();
     keys.dedup();
     check_keys(parameters, &keys)?;

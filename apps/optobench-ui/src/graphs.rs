@@ -288,7 +288,8 @@ pub fn show(
                 let handle = ui.ctx().load_texture(
                     format!("graph-{k}"),
                     picture(m),
-                    TextureOptions::NEAREST,
+                    // Smooth between the cells: the shape, not the grid (M22c).
+                    TextureOptions::LINEAR,
                 );
                 view.texture = Some((k, handle));
             }
@@ -554,6 +555,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("spectra", "Spectra of the design"),
     ("spectra-od", "Filters' optical density"),
     ("detector-spectrum", "Spectrum on a detector"),
+    ("response", "Response to wavelength"),
     ("irradiance", "Irradiance"),
     ("focus", "Focus by ray height"),
     ("psf-lateral", "PSF across the peak"),

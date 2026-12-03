@@ -134,7 +134,7 @@ pub(crate) fn prepared(scene: &Scene, sources: &[usize]) -> Scene {
 }
 
 /// A sample layer's index of medium in a built system.
-fn layer_medium(built: &Built, element: usize, layer: usize) -> Option<usize> {
+pub(crate) fn layer_medium(built: &Built, element: usize, layer: usize) -> Option<usize> {
     let part = format!("layer {layer}");
     built
         .sample_media

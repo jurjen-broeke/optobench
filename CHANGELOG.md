@@ -3,6 +3,31 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.21.0 (2026-12-03)
+
+- M22c: a sample's dyes in its Properties. It lists them with their concentration per layer,
+  adds the design's other dyes, adds a made-up test dye, and imports one from FPbase's JSON
+  or a table of spectra, its terms shown first.
+- A test dye in a design: `gaussian = { excitation_nm = [peak, FWHM], emission_nm = [peak,
+  FWHM] }` on a `[[fluorophore]]`, marked as made up.
+- The response to wavelength (`graph`, `of = "response"`): of the light a point in the
+  sample emits at each wavelength, the share a detector counts. Each dye's emission is drawn
+  beside it, with the share of its photons counted.
+- Merit terms that Optimise maximises:
+  - `signal`: the fluorescence a detector counts;
+  - `irradiance`: the light's concentration where it enters a sample, from its RMS radius.
+
+  Both are scored against the design as it stands; `optimize` reports their values.
+- The browser lists light paths, actuators and dyes, and adds light paths and actuators;
+  Properties edits a light path's sources and detectors.
+- Smoother graphs:
+  - the irradiance map spreads each ray over a Gaussian of 0.7 of the rays' spacing, its
+    power kept (`smooth = false` for the pixels as counted);
+  - the window draws maps interpolated;
+  - the spot diagram colours rays by the source that launched them.
+- `view` passes the design's dyes, light paths and actuators on to the window.
+- M23 drafted: the browser by the toolbar's categories (docs/milestones).
+
 ## 0.20.0 (2026-12-03)
 
 - M22b, sources on their own: a source can be turned off (`enabled = false`). It is then not
