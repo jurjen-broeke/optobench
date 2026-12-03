@@ -511,6 +511,110 @@ struct LensImport {
     clear_aperture: f64,
 }
 
+/// An entry of the browser's Optics (M23): an item, or a filter cube with its optics and
+/// everything of it that is drawn (its optics and housing).
+#[derive(Debug, Clone, PartialEq)]
+enum Listed {
+    Item(usize),
+    Cube {
+        id: String,
+        optics: Vec<usize>,
+        all: Vec<usize>,
+    },
+}
+
+impl Listed {
+    /// The items it shows or hides.
+    fn members(&self) -> Vec<usize> {
+        match self {
+            Listed::Item(i) => vec![*i],
+            Listed::Cube { all, .. } => all.clone(),
+        }
+    }
+}
+
+/// The browser's optics by the toolbar's categories (M23), each listed even when empty:
+/// lenses under Lenses; filters, beamsplitters and filter cubes under Filters; mirrors under
+/// Mirrors; objectives and samples under Microscopy. An item goes by its role, as the Add
+/// control that makes it does; a cube's optics go under their cube.
+fn browser_optics(scene: &crate::document::Scene) -> Vec<(&'static str, Vec<Listed>)> {
+    let mut groups: Vec<(&'static str, Vec<Listed>)> =
+        ["Lenses", "Filters", "Mirrors", "Microscopy"]
+            .into_iter()
+            .map(|t| (t, Vec::new()))
+            .collect();
+    for (i, item) in scene.items.iter().enumerate() {
+        let k = match item.role.as_str() {
+            "lens" => 0,
+            "filter" | "beamsplitter" => 1,
+            "mirror" => 2,
+            "objective" | "sample" => 3,
+            _ => continue,
+        };
+        let cube = entry_of(&scene.design, &item.id)
+            .filter(|(t, _, _)| t == "cube" && item.kind == "element")
+            .and_then(|(_, e, _)| e["id"].as_str().map(str::to_owned));
+        let Some(cube) = cube else {
+            groups[k].1.push(Listed::Item(i));
+            continue;
+        };
+        let filters = &mut groups[1].1;
+        let at = filters
+            .iter()
+            .position(|l| matches!(l, Listed::Cube { id, .. } if *id == cube));
+        let at = at.unwrap_or_else(|| {
+            // Its housing, a proxy of the cube's id, shows and hides with it.
+            let housing: Vec<usize> = scene
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.kind == "proxy" && it.id == cube)
+                .map(|(j, _)| j)
+                .collect();
+            filters.push(Listed::Cube {
+                id: cube.clone(),
+                optics: Vec::new(),
+                all: housing,
+            });
+            filters.len() - 1
+        });
+        if let Listed::Cube { optics, all, .. } = &mut filters[at] {
+            optics.push(i);
+            all.push(i);
+        }
+    }
+    groups
+}
+
+/// A box that shows or hides all of `members` at once (M23): ticked when all are shown,
+/// mixed when some are, empty when none; a click shows them all, or hides them all when all
+/// were shown, whatever each was set to. Each item's own box still toggles it alone.
+fn visibility_box(ui: &mut egui::Ui, hidden: &mut [bool], members: &[usize], what: &str) {
+    let shown = members
+        .iter()
+        .filter(|&&i| !hidden.get(i).copied().unwrap_or(false))
+        .count();
+    let mut all = !members.is_empty() && shown == members.len();
+    let mixed = shown > 0 && shown < members.len();
+    let response = ui
+        .add_enabled(
+            !members.is_empty(),
+            egui::Checkbox::new(&mut all, "").indeterminate(mixed),
+        )
+        .on_hover_text(format!("Show or hide all of {what}"));
+    let label = format!("Show or hide {what}");
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, !members.is_empty(), all, &label)
+    });
+    if response.changed() {
+        for &i in members {
+            if let Some(h) = hidden.get_mut(i) {
+                *h = !all;
+            }
+        }
+    }
+}
+
 /// Where in the design file an item of the view is written: its table and the entry.
 fn entry_of(design: &Value, id: &str) -> Option<(String, Value, usize)> {
     for table in ["element", "detector", "proxy", "source", "cube"] {
@@ -2903,23 +3007,66 @@ impl App {
                 if !switched.is_empty() {
                     self.apply(switched);
                 }
-                let optics: Vec<usize> = (0..scene.items.len())
-                    .filter(|&i| {
-                        matches!(
-                            scene.items[i].role.as_str(),
-                            "lens" | "mirror" | "filter" | "beamsplitter" | "objective" | "sample"
-                        )
-                    })
-                    .collect();
-                egui::CollapsingHeader::new(format!("Optics ({})", optics.len()))
+                // The optics by the toolbar's categories (M23): a cube as one entry under
+                // Filters, its optics beneath it; each subsection with a box that shows or
+                // hides all of it.
+                let groups = browser_optics(&scene);
+                let total: usize = groups.iter().map(|g| g.1.len()).sum();
+                egui::CollapsingHeader::new(format!("Optics ({total})"))
                     .default_open(true)
                     .show(ui, |ui| {
-                        for i in optics {
-                            let item = &scene.items[i];
-                            row(ui, self, i, format!("{}  ·  {}", item.id, item.role));
+                        for (title, entries) in groups {
+                            let members: Vec<usize> =
+                                entries.iter().flat_map(Listed::members).collect();
+                            let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                ui.make_persistent_id(("optics", title)),
+                                true,
+                            );
+                            state
+                                .show_header(ui, |ui| {
+                                    visibility_box(ui, &mut self.hidden, &members, title);
+                                    ui.label(format!("{title} ({})", entries.len()));
+                                })
+                                .body(|ui| {
+                                    for entry in entries {
+                                        match entry {
+                                            Listed::Item(i) => {
+                                                let item = &scene.items[i];
+                                                row(ui, self, i, format!("{}  ·  {}", item.id, item.role));
+                                            }
+                                            Listed::Cube { id, optics, all } => {
+                                                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                                                    ui.ctx(),
+                                                    ui.make_persistent_id(("cube", &id)),
+                                                    false,
+                                                );
+                                                state
+                                                    .show_header(ui, |ui| {
+                                                        visibility_box(ui, &mut self.hidden, &all, &id);
+                                                        swatch(ui, viewport::role_colour("beamsplitter"));
+                                                        // Selecting a cube selects one of its optics:
+                                                        // Move and Properties take the whole cube.
+                                                        let on = optics.contains(&self.selected.unwrap_or(usize::MAX));
+                                                        if ui.selectable_label(on, format!("{id}  ·  cube")).clicked() {
+                                                            self.selected = if on { None } else { optics.first().copied() };
+                                                            self.focus = None;
+                                                        }
+                                                    })
+                                                    .body(|ui| {
+                                                        for i in optics {
+                                                            let item = &scene.items[i];
+                                                            row(ui, self, i, format!("{}  ·  {}", item.id, item.role));
+                                                        }
+                                                    });
+                                            }
+                                        }
+                                    }
+                                });
                         }
                     });
-                // Proxies: an iris (a plate with a hole) or a tube, by the file's kind.
+                // Mechanics (M23): irises and tubes, as the toolbar adds them, and a sidecar's
+                // CAD bodies by occurrence.
                 let proxies: Vec<(usize, String)> = scene
                     .design["proxy"]
                     .as_array()
@@ -2936,15 +3083,36 @@ impl App {
                         Some((i, format!("{id}  ·  {kind}")))
                     })
                     .collect();
-                if !proxies.is_empty() {
-                    egui::CollapsingHeader::new(format!("Irises and tubes ({})", proxies.len()))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for (i, label) in proxies {
-                                row(ui, self, i, label);
-                            }
-                        });
-                }
+                let occurrences = scene.occurrences();
+                egui::CollapsingHeader::new(format!(
+                    "Mechanics ({})",
+                    proxies.len() + occurrences.len()
+                ))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (i, label) in proxies {
+                        row(ui, self, i, label);
+                    }
+                    for (name, members) in occurrences {
+                        egui::CollapsingHeader::new(name)
+                            .id_salt(members[0])
+                            .show(ui, |ui| {
+                                for i in members {
+                                    row(
+                                        ui,
+                                        self,
+                                        i,
+                                        scene.items[i]
+                                            .id
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                    );
+                                }
+                            });
+                    }
+                });
                 let detectors: Vec<usize> = (0..scene.items.len())
                     .filter(|&i| scene.items[i].role == "detector")
                     .collect();
@@ -3197,31 +3365,6 @@ impl App {
                         }
                     });
                 }
-                let occurrences = scene.occurrences();
-                egui::CollapsingHeader::new(format!("Mechanics ({})", occurrences.len())).show(
-                    ui,
-                    |ui| {
-                        for (name, members) in occurrences {
-                            egui::CollapsingHeader::new(name)
-                                .id_salt(members[0])
-                                .show(ui, |ui| {
-                                    for i in members {
-                                        row(
-                                            ui,
-                                            self,
-                                            i,
-                                            scene.items[i]
-                                                .id
-                                                .rsplit('/')
-                                                .next()
-                                                .unwrap_or("")
-                                                .to_owned(),
-                                        );
-                                    }
-                                });
-                        }
-                    },
-                );
             });
     }
 
@@ -4948,6 +5091,94 @@ mod exit {
     }
 
     #[test]
+    fn the_browser_lists_the_optics_by_the_toolbars_categories() {
+        // One item of each optical category, a cube, an iris; no mirror.
+        let dir = scratch("browser-categories");
+        let path = dir.join("bench.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n[table]\npitch = 25.0\n\
+             [[source]]\nid = \"S1\"\nkind = \"collimated\"\nwavelength_um = 0.47\npower_w = 0.001\ndiameter = 1.0\nrings = 2\nhole = [0, 0]\nheight = 75.0\naxis = [1, 0, 0]\n\
+             [[element]]\nid = \"L1\"\nkind = \"ideal_lens\"\nfocal_length = 50.0\ndiameter = 25.4\nhole = [1, 0]\nheight = 75.0\naxis = [1, 0, 0]\n\
+             [[element]]\nid = \"F1\"\nkind = \"filter\"\ncoating = { pass_um = [[0.45, 0.49]] }\nhole = [2, 0]\nheight = 75.0\naxis = [1, 0, 0]\n\
+             [[cube]]\nid = \"C\"\nhole = [4, 0]\nheight = 75.0\naxis = [0, 0, 1]\nexcitation_port = [-1, 0, 0]\n\
+             exciter = { coating = { pass_um = [[0.45, 0.49]] } }\nbeamsplitter = { coating = { pass_um = [[0.5, \"inf\"]] } }\nemitter = { coating = { pass_um = [[0.51, 0.6]] } }\n\
+             [[element]]\nid = \"SA\"\nkind = \"sample\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, 1]\nlayers = [ { thickness = 0.1, material = 1.33 } ]\n\
+             [[proxy]]\nid = \"I1\"\nkind = \"plate\"\nhole = [3, 0]\nheight = 75.0\naxis = [1, 0, 0]\nhole_diameter = 10.0\nsize = 30.0\n\
+             [[detector]]\nid = \"cam\"\nhole = [4, 0]\nheight = -25.0\naxis = [0, 0, -1]\nsize = [20, 20]\npixels = [8, 8]\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        // Each category, the empty one too; the cube as one entry; the iris under Mechanics.
+        for label in [
+            "Optics (4)",
+            "Lenses (1)",
+            "Filters (2)",
+            "Mirrors (0)",
+            "Microscopy (1)",
+            "L1  ·  lens",
+            "F1  ·  filter",
+            "C  ·  cube",
+            "SA  ·  sample",
+            "Mechanics (1)",
+            "I1  ·  iris",
+            "Detectors (1)",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "no `{label}`");
+        }
+        // The cube's optics are beneath it, closed at first.
+        assert!(h.query_by_label("C_exciter  ·  filter").is_none());
+        let items = |h: &Harness<'static, App>| -> Vec<(String, bool)> {
+            let app = h.state();
+            let scene = app
+                .doc
+                .as_ref()
+                .and_then(|d| d.scene.as_ref())
+                .expect("scene");
+            scene
+                .items
+                .iter()
+                .zip(&app.hidden)
+                .map(|(i, hidden)| (i.id.clone(), *hidden))
+                .collect()
+        };
+        let hidden = |h: &Harness<'static, App>, id: &str| {
+            items(h).iter().find(|(i, _)| i == id).expect("an item").1
+        };
+        // The Filters box hides the filter and the whole cube, nothing else.
+        click(&mut h, "Show or hide Filters");
+        for (id, is_hidden) in items(&h) {
+            let filter = id == "F1" || id.starts_with("C_");
+            assert_eq!(is_hidden, filter, "{id}");
+        }
+        // And shows them all again, whatever each was set to: one item hidden first.
+        click(&mut h, "Show or hide Lenses");
+        assert!(hidden(&h, "L1"));
+        h.state_mut().hidden.iter_mut().for_each(|x| *x = false);
+        let f1 = items(&h).iter().position(|(i, _)| i == "F1").expect("F1");
+        h.state_mut().hidden[f1] = true;
+        h.step();
+        click(&mut h, "Show or hide Filters");
+        assert!(
+            items(&h).iter().all(|(_, hidden)| !hidden),
+            "{:?}",
+            items(&h)
+        );
+        // A cube's own box toggles the cube alone (its optics and housing).
+        click(&mut h, "Show or hide C");
+        assert!(hidden(&h, "C_exciter") && hidden(&h, "C_emitter") && !hidden(&h, "F1"));
+        // Selecting the cube selects it as a whole: its entry in Properties.
+        click(&mut h, "C  ·  cube");
+        let selected = h.state().selected.expect("selected");
+        let id = items(&h)[selected].0.clone();
+        assert!(id.starts_with("C_"), "{id}");
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
     fn light_paths_spectra_and_cubes_in_the_window() {
         // A cube with ideal filters sends a flat-spectrum lamp up to a sample with a dye; a
         // camera below. The window chooses the lamp's spectrum, runs the reports, draws the
@@ -5651,7 +5882,7 @@ mod exit {
             h.step();
             settle(&mut h);
         }
-        click(&mut h, "Add a term");
+        reach_and_click(&mut h, "Add a term");
         click(&mut h, "collimation");
         let text = std::fs::read_to_string(&path).expect("written");
         assert!(
@@ -6458,7 +6689,7 @@ mod exit {
         settle(&mut h);
         click(&mut h, "Workspace");
         click(&mut h, "Layout");
-        click(&mut h, "Add a term");
+        reach_and_click(&mut h, "Add a term");
         click(&mut h, "backscatter");
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));
         let text = std::fs::read_to_string(&path).expect("written");
@@ -6511,7 +6742,7 @@ mod exit {
         click(&mut h, "Layout");
         click(&mut h, "back");
         click(&mut h, "returning");
-        click(&mut h, "Add a term");
+        reach_and_click(&mut h, "Add a term");
         click(&mut h, "backscatter");
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));
         let text = std::fs::read_to_string(&path).expect("written");
