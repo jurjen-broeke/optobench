@@ -67,12 +67,31 @@
 //! emission_tilt_deg = 0             # optional: the emission seat's tilt, when it is used
 //! ```
 
+//!
+//! An objective (M22a) is a part file of `type = "objective"` with its values as its maker
+//! gives them, and nothing optical besides; a layout's `kind = "objective"` names it by
+//! `library = "<vendor>/<part>"`:
+//!
+//! ```toml
+//! type = "objective"
+//! source = "the maker's drawing"
+//! magnification = 25
+//! na = 1.1
+//! tube_lens = 200                   # required: the tube lens its magnification is for
+//! working_distance = 2.043
+//! immersion = "water"               # optional: a name, an index or { nd = …, vd = … }
+//! cover_glass = { thickness = 0.17, material = 1.5255 }   # optional
+//! sample_medium = "water"           # optional
+//! parfocal_distance = 75            # optional, and pupil_distance, diameter,
+//!                                   # front_diameter as a layout's objective has them
+//! ```
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use optobench_library::{
-    Adjuster, AdjusterKind, CoatingSpec, CubeShape, Glass, Library, Outline, Part, PartSurface,
-    PartType, Reach,
+    Adjuster, AdjusterKind, CoatingSpec, CubeShape, Glass, Library, ObjectiveSpec, Outline, Part,
+    PartSurface, PartType, Reach,
 };
 use optobench_materials::Medium;
 use optobench_math::Vec3;
@@ -117,6 +136,9 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
     if root.get("type").and_then(Value::as_str) == Some("cube") {
         return parse_cube(&root, &item);
     }
+    if root.get("type").and_then(Value::as_str) == Some("objective") {
+        return parse_objective(&root, &item);
+    }
     check_keys(
         &root,
         &[
@@ -145,7 +167,7 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
         "mirror" => PartType::Mirror,
         other => {
             return Err(error(format!(
-                "{}: type `{other}` is not known; use \"lens\", \"filter\", \"mirror\", \"mount\" or \"cube\"",
+                "{}: type `{other}` is not known; use \"lens\", \"filter\", \"mirror\", \"mount\", \"cube\" or \"objective\"",
                 item.context
             )));
         }
@@ -263,6 +285,7 @@ pub fn parse(text: &str) -> Result<Part, FileError> {
         products,
         adjusters: Vec::new(),
         cube: None,
+        objective: None,
     };
     named(part, &item.context)
 }
@@ -339,8 +362,213 @@ fn parse_cube(root: &Table, item: &Item) -> Result<Part, FileError> {
         products: Vec::new(),
         adjusters: Vec::new(),
         cube: Some(cube_shape(item)?),
+        objective: None,
     };
     named(part, &item.context)
+}
+
+/// An objective's values in a part file, besides its name and source (M22a).
+pub(crate) const OBJECTIVE_VALUES: &[&str] = &[
+    "magnification",
+    "na",
+    "tube_lens",
+    "working_distance",
+    "immersion",
+    "cover_glass",
+    "sample_medium",
+    "parfocal_distance",
+    "pupil_distance",
+    "diameter",
+    "front_diameter",
+];
+
+/// A medium in a part file: a name, an index or `{ nd = …, vd = … }`.
+fn glass_of(value: &Value, context: &str) -> Result<Glass, FileError> {
+    match value {
+        Value::String(name) => Ok(Glass::Named(name.clone())),
+        Value::Float(n) => Ok(Glass::Index(*n)),
+        Value::Integer(n) => Ok(Glass::Index(*n as f64)),
+        Value::Table(table) => {
+            check_keys(table, &["nd", "vd"], context)?;
+            let number = |key: &str| {
+                table
+                    .get(key)
+                    .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+            };
+            match (number("nd"), number("vd")) {
+                (Some(nd), Some(vd)) => Ok(Glass::Model { nd, vd }),
+                _ => Err(error(format!(
+                    "{context}: a model glass is {{ nd = …, vd = … }}"
+                ))),
+            }
+        }
+        _ => Err(error(format!(
+            "{context}: a material is a name, an index or {{ nd = …, vd = … }}"
+        ))),
+    }
+}
+
+/// A medium as a part file or design writes it.
+fn glass_value(glass: &Glass) -> Value {
+    match glass {
+        Glass::Named(name) => Value::String(name.clone()),
+        Glass::Index(n) => Value::Float(*n),
+        Glass::Model { nd, vd } => {
+            let mut table = Table::new();
+            table.insert("nd".into(), Value::Float(*nd));
+            table.insert("vd".into(), Value::Float(*vd));
+            Value::Table(table)
+        }
+    }
+}
+
+/// A part file of `type = "objective"`.
+fn parse_objective(root: &Table, item: &Item) -> Result<Part, FileError> {
+    let keys: Vec<&str> = [
+        "format", "kind", "part", "vendor", "type", "source", "notes",
+    ]
+    .iter()
+    .chain(OBJECTIVE_VALUES)
+    .copied()
+    .collect();
+    check_keys(root, &keys, &item.context)?;
+    let context = &item.context;
+    if item.text("source")?.trim().is_empty() {
+        return Err(error(format!(
+            "{context}: say where the values come from (`source`, its spec sheet)"
+        )));
+    }
+    if !root.contains_key("tube_lens") {
+        return Err(error(format!(
+            "{context}: missing `tube_lens`, the tube lens its magnification is for (mm): 200 for Nikon, Leica and Thorlabs, 180 for Olympus (Evident), 165 for Zeiss"
+        )));
+    }
+    let optional = |key: &str| -> Result<Option<f64>, FileError> {
+        root.get(key).map(|_| item.positive(key)).transpose()
+    };
+    let medium = |key: &str| -> Result<Option<Glass>, FileError> {
+        root.get(key)
+            .map(|v| glass_of(v, &format!("{context} `{key}`")))
+            .transpose()
+    };
+    let cover_glass = match root.get("cover_glass") {
+        None => None,
+        Some(value) => {
+            let table = value.as_table().ok_or_else(|| {
+                error(format!(
+                    "{context}: `cover_glass` is {{ thickness = …, material = … }}"
+                ))
+            })?;
+            let context = format!("{context} `cover_glass`");
+            check_keys(table, &["thickness", "material"], &context)?;
+            let cover = Item {
+                table,
+                context: context.clone(),
+            };
+            Some((
+                cover.positive("thickness")?,
+                glass_of(cover.get("material")?, &context)?,
+            ))
+        }
+    };
+    let spec = ObjectiveSpec {
+        magnification: item.positive("magnification")?,
+        na: item.positive("na")?,
+        tube_lens: item.positive("tube_lens")?,
+        working_distance: item.positive("working_distance")?,
+        immersion: medium("immersion")?,
+        cover_glass,
+        sample_medium: medium("sample_medium")?,
+        parfocal_distance: optional("parfocal_distance")?,
+        pupil_distance: optional("pupil_distance")?,
+        diameter: optional("diameter")?,
+        front_diameter: optional("front_diameter")?,
+    };
+    if let Some(notes) = root.get("notes") {
+        notes
+            .as_str()
+            .ok_or_else(|| error(format!("{context}: `notes` must be text")))?;
+    }
+    let part = Part {
+        vendor: item.text("vendor")?.to_owned(),
+        number: item.text("part")?.to_owned(),
+        part_type: PartType::Objective,
+        source: item.text("source")?.to_owned(),
+        outline: None,
+        clear_aperture: None,
+        surfaces: Vec::new(),
+        thickness: Vec::new(),
+        glass: Vec::new(),
+        coating: None,
+        coatings: Vec::new(),
+        products: Vec::new(),
+        adjusters: Vec::new(),
+        cube: None,
+        objective: Some(spec),
+    };
+    named(part, context)
+}
+
+/// An objective's values as a design's objective entry writes them (`magnification` with
+/// `tube_lens`, never `focal_length`).
+pub(crate) fn objective_table(spec: &ObjectiveSpec) -> Table {
+    let mut table = Table::new();
+    let mut number = |key: &str, value: Option<f64>| {
+        if let Some(v) = value {
+            table.insert(key.into(), Value::Float(v));
+        }
+    };
+    number("magnification", Some(spec.magnification));
+    number("na", Some(spec.na));
+    number("tube_lens", Some(spec.tube_lens));
+    number("working_distance", Some(spec.working_distance));
+    number("parfocal_distance", spec.parfocal_distance);
+    number("pupil_distance", spec.pupil_distance);
+    number("diameter", spec.diameter);
+    number("front_diameter", spec.front_diameter);
+    if let Some(g) = &spec.immersion {
+        table.insert("immersion".into(), glass_value(g));
+    }
+    if let Some((thickness, material)) = &spec.cover_glass {
+        let mut cover = Table::new();
+        cover.insert("thickness".into(), Value::Float(*thickness));
+        cover.insert("material".into(), glass_value(material));
+        table.insert("cover_glass".into(), Value::Table(cover));
+    }
+    if let Some(g) = &spec.sample_medium {
+        table.insert("sample_medium".into(), glass_value(g));
+    }
+    table
+}
+
+/// An objective's part file: `vendor` and `part` its name, `source` where its values come
+/// from. Checked by reading it back.
+pub fn objective_part_text(
+    vendor: &str,
+    part: &str,
+    source: &str,
+    spec: &ObjectiveSpec,
+) -> Result<String, String> {
+    let mut root = Table::new();
+    root.insert("format".into(), Value::String(crate::format_tag()));
+    root.insert("kind".into(), Value::String(KIND.into()));
+    root.insert("part".into(), Value::String(part.into()));
+    root.insert("vendor".into(), Value::String(vendor.into()));
+    root.insert("type".into(), Value::String("objective".into()));
+    root.insert("source".into(), Value::String(source.into()));
+    // One `key = value` line each, tables inline (`Value`'s own form).
+    let mut text = String::new();
+    for key in ["format", "kind", "part", "vendor", "type", "source"] {
+        text.push_str(&format!("{key} = {}\n", root[key]));
+    }
+    let values = objective_table(spec);
+    for key in OBJECTIVE_VALUES {
+        if let Some(v) = values.get(*key) {
+            text.push_str(&format!("{key} = {v}\n"));
+        }
+    }
+    parse(&text).map_err(|e| e.to_string())?;
+    Ok(text)
 }
 
 /// A part file of `type = "mount"`.
@@ -403,6 +631,7 @@ fn parse_mount(root: &Table, item: &Item) -> Result<Part, FileError> {
         products: Vec::new(),
         adjusters,
         cube: None,
+        objective: None,
     };
     named(part, context)
 }
@@ -703,6 +932,9 @@ pub fn import(root: &Path, path: &Path, replace: bool) -> Result<(Part, PathBuf)
 pub fn glass(glass: &Glass, lookup: &MaterialLookup) -> Result<Medium, String> {
     match glass {
         Glass::Index(n) => Ok((*n).into()),
+        Glass::Model { nd, vd } => optobench_materials::ModelGlass::new(*nd, *vd)
+            .map(Medium::new)
+            .ok_or_else(|| format!("a model glass has nd above 1 and vd above 0 ({nd}, {vd})")),
         Glass::Named(name) => lookup(name).or_else(|first| {
             let lower = name.to_lowercase();
             if lower == *name {

@@ -34,6 +34,9 @@ pub struct Item {
     /// For a lens: its shape, focal length, back focal length and glasses' indices, as
     /// `view` gives them.
     pub lens: Option<Value>,
+    /// For an ideal objective: its focal length, back aperture and pupil distance, as
+    /// `view` gives them (M22a).
+    pub objective: Option<Value>,
 }
 
 /// Where a line of sight met an item.
@@ -264,6 +267,7 @@ impl Scene {
                 origin: v3(&item["origin"]),
                 axis: v3(&item["axis"]),
                 lens: item.get("lens").cloned(),
+                objective: item.get("objective").cloned(),
             })
             .collect();
         let sources = value["sources"]

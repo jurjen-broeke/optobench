@@ -1057,10 +1057,12 @@ fn component_names(key: &str, count: usize) -> &'static [&'static str] {
 fn unit(key: &str) -> Option<&'static str> {
     Some(match key {
         "at" | "height" | "diameter" | "clear_aperture" | "focal_length" | "working_distance"
-        | "pupil_distance" | "inner_diameter" | "hole_diameter" | "length" | "waist_diameter"
-        | "core_diameter" | "thickness" | "size" | "pitch" | "edge" => "mm",
+        | "pupil_distance" | "tube_lens" | "parfocal_distance" | "front_diameter"
+        | "inner_diameter" | "hole_diameter" | "length" | "waist_diameter" | "core_diameter"
+        | "thickness" | "size" | "pitch" | "edge" => "mm",
         "wavelength_um" => "µm",
         "power_w" => "W",
+        "magnification" => "×",
         "fold" | "half_angle_deg" => "°",
         _ => return None,
     })
@@ -1162,6 +1164,7 @@ pub fn entry(
     context: &Context,
     origin: Option<V3>,
     lens: Option<&Value>,
+    objective: Option<&Value>,
 ) -> Vec<Value> {
     let target = selector(table, entry, index);
     let base = format!(
@@ -1283,6 +1286,37 @@ pub fn entry(
                 ui.end_row();
             }
         });
+    // What an objective's values give (M22a), to read.
+    if let Some(o) = objective {
+        let shown = |key: &str| o[key].as_f64().map_or("—".into(), |v| format!("{v:.3} mm"));
+        egui::Grid::new(format!("objective-{base}"))
+            .num_columns(2)
+            .spacing([10.0, 2.0])
+            .show(ui, |ui| {
+                for (label, key, help) in [
+                    (
+                        "focal length",
+                        "focal_length_mm",
+                        "the tube lens over the magnification",
+                    ),
+                    (
+                        "back aperture",
+                        "back_aperture_mm",
+                        "its diameter, 2 f · NA, at the pupil plane",
+                    ),
+                    (
+                        "pupil distance",
+                        "pupil_distance_mm",
+                        "from the pupil plane to the front; at the shoulder unless the design says",
+                    ),
+                ] {
+                    ui.label(RichText::new(label).color(DARK.text_dim))
+                        .on_hover_text(help);
+                    ui.label(shown(key));
+                    ui.end_row();
+                }
+            });
+    }
     // A detector can be made returning even when the file does not say (M17e).
     if table == "detector" && entry["returning"].is_null() {
         let mut on = false;

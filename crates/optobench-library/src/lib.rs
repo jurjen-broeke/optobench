@@ -39,6 +39,9 @@ pub enum PartType {
     Mount,
     /// A filter cube's housing: what `[[cube]]` takes, no optics.
     Cube,
+    /// A microscope objective by its first-order values: what an ideal objective takes
+    /// (M22a), no surfaces.
+    Objective,
 }
 
 impl PartType {
@@ -50,6 +53,7 @@ impl PartType {
             PartType::Mirror => "mirror",
             PartType::Mount => "mount",
             PartType::Cube => "cube",
+            PartType::Objective => "objective",
         }
     }
 
@@ -58,9 +62,10 @@ impl PartType {
         matches!(self, PartType::Lens | PartType::Filter)
     }
 
-    /// Whether it is an optic (not a mount or a cube's housing).
+    /// Whether it is an optic made of surfaces (not a mount, a cube's housing or an
+    /// objective).
     pub fn is_optic(self) -> bool {
-        !matches!(self, PartType::Mount | PartType::Cube)
+        !matches!(self, PartType::Mount | PartType::Cube | PartType::Objective)
     }
 }
 
@@ -71,6 +76,13 @@ pub enum Glass {
     Named(String),
     /// A constant refractive index.
     Index(f64),
+    /// A model glass by its d-line index and Abbe number (`{ nd = …, vd = … }`).
+    Model {
+        /// Index at the d line.
+        nd: f64,
+        /// Abbe number.
+        vd: f64,
+    },
 }
 
 /// The part's outline, seen along its axis.
@@ -223,6 +235,70 @@ impl CubeShape {
     }
 }
 
+/// A microscope objective as its maker states it (M22a): what an ideal objective needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectiveSpec {
+    /// Magnification with its tube lens.
+    pub magnification: f64,
+    /// Numerical aperture.
+    pub na: f64,
+    /// Focal length of the tube lens the magnification is stated for (mm).
+    pub tube_lens: f64,
+    /// Working distance (mm): front to the cover glass, or to the focus without one.
+    pub working_distance: f64,
+    /// The immersion it is designed for (air when `None`).
+    pub immersion: Option<Glass>,
+    /// The cover glass it is designed for: thickness (mm) and glass.
+    pub cover_glass: Option<(f64, Glass)>,
+    /// The medium at the focus it is designed for (the immersion when `None`).
+    pub sample_medium: Option<Glass>,
+    /// Shoulder to the focus (mm), when given.
+    pub parfocal_distance: Option<f64>,
+    /// The pupil plane to the front (mm), when given.
+    pub pupil_distance: Option<f64>,
+    /// The barrel's diameter (mm), when given.
+    pub diameter: Option<f64>,
+    /// The nose's diameter at the front (mm), when given.
+    pub front_diameter: Option<f64>,
+}
+
+impl ObjectiveSpec {
+    /// Checks the values.
+    pub fn check(&self) -> Result<(), String> {
+        let positive = |v: f64| v > 0.0 && v.is_finite();
+        if ![
+            self.magnification,
+            self.na,
+            self.tube_lens,
+            self.working_distance,
+        ]
+        .into_iter()
+        .all(positive)
+        {
+            return Err(
+                "an objective's magnification, NA, tube lens and working distance are positive"
+                    .into(),
+            );
+        }
+        let optional = [
+            self.cover_glass.as_ref().map(|c| c.0),
+            self.parfocal_distance,
+            self.pupil_distance,
+            self.diameter,
+            self.front_diameter,
+        ];
+        if optional.into_iter().flatten().any(|v| !positive(v)) {
+            return Err("an objective's lengths are positive".into());
+        }
+        Ok(())
+    }
+
+    /// The focal length (mm): the tube lens over the magnification.
+    pub fn focal_length(&self) -> f64 {
+        self.tube_lens / self.magnification
+    }
+}
+
 /// How a mount's adjuster moves what it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdjusterKind {
@@ -345,6 +421,8 @@ pub struct Part {
     pub adjusters: Vec<Adjuster>,
     /// A cube's housing (`None` for anything else).
     pub cube: Option<CubeShape>,
+    /// An objective's values (`None` for anything else).
+    pub objective: Option<ObjectiveSpec>,
 }
 
 impl Part {
@@ -388,6 +466,16 @@ impl Part {
                 .ok_or_else(|| "a cube has its sizes".to_owned())
                 .and_then(|c| c.check());
         }
+        if self.part_type == PartType::Objective {
+            return self
+                .objective
+                .as_ref()
+                .ok_or_else(|| "an objective has its values".to_owned())
+                .and_then(ObjectiveSpec::check);
+        }
+        if self.objective.is_some() {
+            return Err("only an objective has an objective's values".into());
+        }
         if !self.adjusters.is_empty() {
             return Err("only a mount has adjusters".into());
         }
@@ -421,7 +509,9 @@ impl Part {
                     return Err("a mirror has at most one substrate thickness and glass".into());
                 }
             }
-            PartType::Mount | PartType::Cube => unreachable!("checked above"),
+            PartType::Mount | PartType::Cube | PartType::Objective => {
+                unreachable!("checked above")
+            }
         }
         if self.thickness.iter().any(|t| !(*t > 0.0 && t.is_finite())) {
             return Err("thicknesses must be positive".into());

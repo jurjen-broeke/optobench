@@ -3,6 +3,24 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.19.0 (2026-12-03)
+
+- M22a, objectives as their makers give them: magnification and NA with the tube lens the
+  magnification is for (`magnification`, `tube_lens`, default 200 mm; `focal_length` still
+  reads), and the parfocal distance (`parfocal_distance`, default 45 mm), with the pupil at
+  the shoulder unless `pupil_distance` is given; what was assumed is listed by `trace`.
+- An objective is drawn as its barrel: thread, body, lower barrel and nose, narrowing to a
+  front lens as wide as the design's cone of light, with the back aperture (2 f · NA) as a
+  ring at the pupil plane; see-through in the window. It is drawn, not traced.
+- Objectives in the parts library (`type = "objective"`), placed by `library` and made by
+  `part-from-objective` (named after the magnification, NA and immersion, such as
+  `25x-1.10-water`). The window's Ideal objective asks for magnification, NA, working
+  distance, immersion (air, water or oil), tube lens and parfocal distance, and can keep it in
+  the library; Objective from the library places it again. Properties shows the focal
+  length, back aperture and pupil distance.
+- A library glass may be a model glass `{ nd, vd }`.
+- M22 drafted: objectives, sources and the signal (docs/milestones).
+
 ## 0.18.0 (2026-12-02)
 
 - M21's exit check: a layout with two filter cubes and a stimulation path, built in the

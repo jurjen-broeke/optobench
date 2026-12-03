@@ -122,6 +122,8 @@ pub enum Type {
     Returning,
     /// An ideal objective.
     Objective,
+    /// An objective of the parts library.
+    LibraryObjective,
     /// A sample.
     Sample,
     /// An iris.
@@ -132,7 +134,7 @@ pub enum Type {
 
 impl Type {
     /// Every type, by category.
-    pub const ALL: [Type; 35] = [
+    pub const ALL: [Type; 36] = [
         Type::Singlet(Shape::Biconvex),
         Type::Singlet(Shape::PlanoConvex),
         Type::Singlet(Shape::PlanoConcave),
@@ -165,6 +167,7 @@ impl Type {
         Type::Passive,
         Type::Returning,
         Type::Objective,
+        Type::LibraryObjective,
         Type::Sample,
         Type::Iris,
         Type::Tube,
@@ -195,7 +198,7 @@ impl Type {
                 Category::Mirror
             }
             Type::Screen | Type::Camera | Type::Passive | Type::Returning => Category::Detector,
-            Type::Objective | Type::Sample => Category::Microscopy,
+            Type::Objective | Type::LibraryObjective | Type::Sample => Category::Microscopy,
             Type::Iris | Type::Tube => Category::Mechanics,
         }
     }
@@ -237,6 +240,7 @@ impl Type {
             Type::Passive => "Passive detector",
             Type::Returning => "Returning detector",
             Type::Objective => "Ideal objective",
+            Type::LibraryObjective => "Objective from the library",
             Type::Sample => "Sample",
             Type::Iris => "Iris",
             Type::Tube => "Tube",
@@ -277,7 +281,10 @@ impl Type {
             Type::Camera => "stops the light and counts it by an imported response",
             Type::Passive => "stops nothing and reads what goes through, each way apart",
             Type::Returning => "stops nothing and weighs the light coming back",
-            Type::Objective => "a perfect objective, from its focal length and NA",
+            Type::Objective => {
+                "a perfect objective, from its magnification and NA; it can be kept in your library"
+            }
+            Type::LibraryObjective => "an objective of your parts library",
             Type::Sample => "flat layers, such as water under a cover glass",
             Type::Iris => "a plate with a round hole that clips the beam",
             Type::Tube => "its inner wall clips the beam",
@@ -313,7 +320,7 @@ impl Type {
             | Type::Isotropic => "source",
             Type::FlatMirror | Type::ConcaveMirror | Type::ConvexMirror => "mirror",
             Type::Screen | Type::Camera | Type::Passive | Type::Returning => "detector",
-            Type::Objective => "objective",
+            Type::Objective | Type::LibraryObjective => "objective",
             Type::Sample => "sample",
             Type::Iris => "iris",
             Type::Tube => "tube",
@@ -506,22 +513,68 @@ impl Type {
                 diameter(),
             ],
             Type::Objective => vec![
-                number("focal_length", "Focal length", "mm", "9", ""),
-                number("na", "Numerical aperture", "", "0.8", ""),
+                number(
+                    "magnification",
+                    "Magnification",
+                    "×",
+                    "20",
+                    "as written on it, for its maker's tube lens",
+                ),
+                number("na", "Numerical aperture", "", "0.8", "as written on it"),
                 number(
                     "working_distance",
                     "Working distance",
                     "mm",
                     "2",
-                    "from its front to the focus",
+                    "from its front to the cover glass, or to the focus without one",
                 ),
                 Question {
                     key: "immersion",
                     label: "Immersion",
                     unit: "",
                     start: "air".into(),
-                    choices: &["air", "water"],
-                    help: "the medium at its front",
+                    choices: &["air", "water", "oil"],
+                    help: "the medium at its front; oil as ISO 8036 type F",
+                },
+                Question {
+                    key: "tube_lens",
+                    label: "Tube lens",
+                    unit: "mm",
+                    start: "200".into(),
+                    choices: &["200", "180", "165"],
+                    help: "its maker's tube lens: 200 Nikon, Leica, Thorlabs; 180 Olympus (Evident); 165 Zeiss. The focal length is this over the magnification",
+                },
+                Question {
+                    key: "parfocal_distance",
+                    label: "Parfocal distance",
+                    unit: "mm",
+                    start: "45".into(),
+                    choices: &["45", "60", "75"],
+                    help: "from its shoulder to the focus: 45 Olympus, Zeiss, Leica; 60 Nikon CFI60; 75 Nikon CFI75",
+                },
+                Question {
+                    key: "store",
+                    label: "Keep in my library",
+                    unit: "",
+                    start: "no".into(),
+                    choices: &["no", "yes"],
+                    help: "also store it in your parts library, to place again from Objective from the library",
+                },
+                Question {
+                    key: "library_name",
+                    label: "Library name",
+                    unit: "",
+                    start: String::new(),
+                    choices: &[],
+                    help: "empty: from its magnification, NA and immersion, such as 25x-1.10-water",
+                },
+                Question {
+                    key: "maker",
+                    label: "Maker",
+                    unit: "",
+                    start: "own".into(),
+                    choices: &[],
+                    help: "the folder it is kept in, such as nikon",
                 },
             ],
             Type::FlatMirror
@@ -531,6 +584,7 @@ impl Type {
             | Type::Camera
             | Type::Passive
             | Type::Returning
+            | Type::LibraryObjective
             | Type::Sample
             | Type::Iris
             | Type::Tube => Vec::new(),
@@ -645,6 +699,25 @@ pub struct Piece {
 /// Where a lens's glass index comes from: a material's name to its index at the first
 /// source's wavelength.
 pub type Index<'a> = dyn Fn(&str) -> Option<f64> + 'a;
+
+/// Immersion oil as a model glass: ISO 8036 type F gives ne = 1.518 and νe = 41; nd is
+/// taken 0.003 below ne (M22a).
+pub const OIL: (f64, f64) = (1.515, 41.0);
+
+/// An immersion as a design writes it: none for air, `water` by name, oil as a model glass.
+pub fn immersion_value(immersion: &str) -> Option<Value> {
+    match immersion {
+        "water" => Some(json!("water")),
+        "oil" => Some(json!({ "nd": OIL.0, "vd": OIL.1 })),
+        _ => None,
+    }
+}
+
+/// A number without a trailing `.0`.
+fn tidy_number(x: f64) -> String {
+    let text = format!("{x}");
+    text.strip_suffix(".0").unwrap_or(&text).to_owned()
+}
 
 fn round(x: f64) -> f64 {
     (x * 1e9).round() / 1e9
@@ -1124,20 +1197,42 @@ pub fn piece(
             Ok(like(name.clone(), "detector", "D", along, keys))
         }
         Type::Objective => {
-            let f = positive("focal_length")?;
-            let water = text("immersion") == "water";
-            let na = within("na", 0.01, if water { 1.3 } else { 0.99 })?;
+            let magnification = positive("magnification")?;
+            let immersion = text("immersion");
+            let limit = match immersion {
+                "water" => 1.33,
+                "oil" => 1.49,
+                _ => 0.99,
+            };
+            let na = within("na", 0.01, limit)?;
+            let working_distance = positive("working_distance")?;
+            let parfocal = positive("parfocal_distance")?;
+            if parfocal <= working_distance {
+                return Err(format!(
+                    "{} must be longer than the working distance",
+                    label("parfocal_distance")
+                ));
+            }
             let mut keys = vec![
                 ("kind", json!("objective")),
-                ("focal_length", json!(f)),
+                ("magnification", json!(magnification)),
                 ("na", json!(na)),
-                ("pupil_distance", json!(45.0)),
-                ("working_distance", json!(positive("working_distance")?)),
+                ("tube_lens", json!(positive("tube_lens")?)),
+                ("working_distance", json!(working_distance)),
+                ("parfocal_distance", json!(parfocal)),
             ];
-            if water {
-                keys.push(("immersion", json!("water")));
+            if let Some(medium) = immersion_value(immersion) {
+                keys.push(("immersion", medium));
             }
-            Ok(like(name.clone(), "element", "OBJ", along, keys))
+            let what = format!("{}× {na} {immersion} objective", tidy_number(magnification));
+            Ok(like(what, "element", "OBJ", along, keys))
+        }
+        Type::LibraryObjective => {
+            let Filling::Part(part) = filling else {
+                return Err("choose an objective".into());
+            };
+            let keys = vec![("kind", json!("objective")), ("library", json!(part))];
+            Ok(like(part.clone(), "element", "OBJ", along, keys))
         }
         Type::Sample => Ok(like(
             name.clone(),
@@ -1276,7 +1371,10 @@ mod tests {
         for layout in ["planar", "table"] {
             let (text, design) = start(layout);
             for kind in Type::ALL {
-                if matches!(kind, Type::LibraryLens | Type::LibraryMirror | Type::Camera) {
+                if matches!(
+                    kind,
+                    Type::LibraryLens | Type::LibraryMirror | Type::LibraryObjective | Type::Camera
+                ) {
                     // A part or response must be chosen; placed as any other then.
                     assert!(piece(kind, &starting(kind), &Filling::Answers, &none).is_err());
                     continue;
@@ -1303,7 +1401,8 @@ mod tests {
                 tried += 1;
             }
         }
-        assert_eq!(tried, 2 * (Type::ALL.len() - 3) - 1);
+        // Every type but the four that need a choice, and a cube in a planar layout.
+        assert_eq!(tried, 2 * (Type::ALL.len() - 4) - 1);
     }
 
     #[test]

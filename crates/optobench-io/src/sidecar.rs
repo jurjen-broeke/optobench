@@ -942,7 +942,12 @@ pub fn read_with_step(
             }
             let frame = placement_frame(&item, bodies)?;
             let element_kind = if objective {
-                objective_kind(&item, lookup)?
+                let mut kind = objective_kind(&item, lookup)?;
+                // Its CAD body is drawn already: no barrel of its own (M22a).
+                if let optobench_scene::ElementKind::Objective { drawn, .. } = &mut kind {
+                    *drawn = !item.table.contains_key("body");
+                }
+                kind
             } else {
                 if let Some(thermal) = crate::scene_file::sample_thermal(&item, &id)? {
                     scene.thermal.push(thermal);
@@ -1436,6 +1441,7 @@ mod tests {
             products: vec![],
             adjusters: Vec::new(),
             cube: None,
+            objective: None,
         };
         let crown = body("crown", [(0.0, 40.0), (8.0, -25.0)], Vec3::Z);
         let flint = body("flint", [(8.0, -25.0), (10.5, -200.0)], -Vec3::Z);

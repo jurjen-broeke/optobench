@@ -78,9 +78,16 @@
 //! id = "OBJ"
 //! kind = "objective"                # an ideal objective (optobench_trace::objective)
 //! at = 200.0                        # its pupil plane; +z (along the path) to the sample
-//! focal_length = 9.0                # f: the pupil radius is f · na
+//! magnification = 25                # with its maker's tube lens: f = tube_lens / magnification
+//! tube_lens = 200                   # mm; default 200 (Nikon, Leica, Thorlabs); Olympus
+//!                                   # (Evident) 180, Zeiss 165. Or `focal_length` (f, mm)
+//!                                   # in place of both (M22a); the pupil radius is f · na
 //! na = 1.0
-//! pupil_distance = 45.0             # pupil plane to the front plane (mm)
+//! parfocal_distance = 75            # optional: its shoulder to the design focus (mm;
+//!                                   # default 45), for where its barrel is drawn
+//! pupil_distance = 45.0             # optional: pupil plane to the front plane (mm); without
+//!                                   # it the pupil is at the shoulder (parfocal − working
+//!                                   # distance − cover glass), listed under `assumed`
 //! working_distance = 2.0            # design: front plane to the cover glass (or focus)
 //! immersion = "water"               # design immersion; default 1.0 (dry)
 //! cover_glass = { thickness = 0.17, material = 1.5255 }   # design; omit for none
@@ -90,6 +97,13 @@
 //! dof = [ { name = "OBJ_collar", kind = "collar", range = [-0.04, 0.04] } ]
 //!                                   # correction collar: the change in the cover-glass
 //!                                   # thickness it corrects for (mm); no axis
+//! diameter = 38                     # optional: its barrel (mm; default 1.5 × the pupil, at
+//!                                   # least 20); front_diameter, its nose at the front
+//!                                   # (default 2.2 × the design's cone of light there).
+//!                                   # The barrel is drawn, not traced
+//! # library = "own/25x-1.10-water"  # instead of its values: an objective of the parts
+//!                                   # library (`part-from-objective`); then only placement,
+//!                                   # `dof` and `group_delay_dispersion_fs2` besides
 //!
 //! [[element]]
 //! id = "S"
@@ -970,11 +984,15 @@ fn library_part(item: &Item, library: &Library) -> Result<Option<Part>, FileErro
     })?;
     if !part.part_type.is_optic() {
         return Err(error(format!(
-            "{}: part `{key}` is a {}; give it with {}",
+            "{}: part `{key}` is {}; give it with {}",
             item.context,
-            part.part_type.as_str(),
+            match part.part_type {
+                PartType::Objective => "an objective".to_owned(),
+                other => format!("a {}", other.as_str()),
+            },
             match part.part_type {
                 PartType::Cube => format!("a [[cube]]'s `library = \"{key}\"`"),
+                PartType::Objective => format!("`kind = \"objective\"` and `library = \"{key}\"`"),
                 _ => format!("`mount = \"{key}\"`"),
             }
         )));
@@ -994,6 +1012,35 @@ fn library_part(item: &Item, library: &Library) -> Result<Option<Part>, FileErro
     } else {
         part.clone()
     }))
+}
+
+/// An objective's entry with its values from the library: the part's values, then the
+/// entry's own `group_delay_dispersion_fs2` (M22a).
+fn library_objective(value: &Value, library: &Library, item: &Item) -> Result<Table, FileError> {
+    let key = value.as_str().ok_or_else(|| {
+        error(format!(
+            "{}: `library` is \"<vendor>/<part number>\"",
+            item.context
+        ))
+    })?;
+    let part = library.get(key).ok_or_else(|| {
+        error(format!(
+            "{}: part `{key}` is not in the parts library (see the `parts` command)",
+            item.context
+        ))
+    })?;
+    let spec = part.objective.as_ref().ok_or_else(|| {
+        error(format!(
+            "{}: part `{key}` is a {}, not an objective",
+            item.context,
+            part.part_type.as_str()
+        ))
+    })?;
+    let mut table = crate::library::objective_table(spec);
+    if let Some(v) = item.table.get("group_delay_dispersion_fs2") {
+        table.insert("group_delay_dispersion_fs2".into(), v.clone());
+    }
+    Ok(table)
 }
 
 /// A round part's diameter; layouts place round parts only.
@@ -1372,6 +1419,10 @@ pub(crate) const OBJECTIVE_KEYS: &[&str] = &[
     "id",
     "kind",
     "focal_length",
+    "magnification",
+    "tube_lens",
+    "parfocal_distance",
+    "front_diameter",
     "na",
     "pupil_distance",
     "working_distance",
@@ -1396,16 +1447,73 @@ pub(crate) const SAMPLE_KEYS: &[&str] = &[
     "diffuse_reflectance",
 ];
 
+/// The tube lens assumed where an objective gives its magnification without one (mm): Nikon,
+/// Leica and Thorlabs; Olympus (Evident) uses 180 and Zeiss 165 (M22a).
+pub const DEFAULT_TUBE_LENS: f64 = 200.0;
+
+/// The parfocal distance assumed where an objective gives neither it nor its pupil distance
+/// (mm): Olympus, Zeiss and Leica; Nikon's CFI60 uses 60 and CFI75 75 (M22a).
+pub const DEFAULT_PARFOCAL_DISTANCE: f64 = 45.0;
+
+/// A length for a sentence: up to three decimals, without trailing zeros.
+fn millimetres(value: f64) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} mm")
+}
+
 /// An `objective` entry's optics (layouts and sidecars alike).
 pub(crate) fn objective_kind(
     item: &Item,
     lookup: &MaterialLookup,
 ) -> Result<ElementKind, FileError> {
+    let context = &item.context;
     let material = |key: &str| -> Result<Option<Medium>, FileError> {
         item.table
             .get(key)
-            .map(|v| medium(v, lookup, &format!("{} `{key}`", item.context)))
+            .map(|v| medium(v, lookup, &format!("{context} `{key}`")))
             .transpose()
+    };
+    let optional_positive = |key: &str| -> Result<Option<f64>, FileError> {
+        item.table.get(key).map(|_| item.positive(key)).transpose()
+    };
+    let mut assumed = Vec::new();
+    // The focal length, or the magnification with its tube lens: f = tube lens / M.
+    let focal_length = match (
+        item.table.contains_key("focal_length"),
+        item.table.contains_key("magnification"),
+    ) {
+        (true, true) => {
+            return Err(error(format!(
+                "{context}: give `focal_length` or `magnification`, not both"
+            )));
+        }
+        (true, false) => {
+            if item.table.contains_key("tube_lens") {
+                return Err(error(format!(
+                    "{context}: `tube_lens` goes with `magnification`"
+                )));
+            }
+            item.positive("focal_length")?
+        }
+        (false, true) => {
+            let tube_lens = match optional_positive("tube_lens")? {
+                Some(t) => t,
+                None => {
+                    assumed.push(format!(
+                        "tube lens {} (Nikon, Leica, Thorlabs)",
+                        millimetres(DEFAULT_TUBE_LENS)
+                    ));
+                    DEFAULT_TUBE_LENS
+                }
+            };
+            tube_lens / item.positive("magnification")?
+        }
+        (false, false) => {
+            return Err(error(format!(
+                "{context}: give `magnification` (with `tube_lens`, default 200 mm) or `focal_length`"
+            )));
+        }
     };
     let immersion = material("immersion")?.unwrap_or_else(|| 1.0.into());
     let working_distance = item.positive("working_distance")?;
@@ -1416,11 +1524,10 @@ pub(crate) fn objective_kind(
     if let Some(cover) = item.table.get("cover_glass") {
         let table = cover.as_table().ok_or_else(|| {
             error(format!(
-                "{}: `cover_glass` is {{ thickness = …, material = … }}",
-                item.context
+                "{context}: `cover_glass` is {{ thickness = …, material = … }}"
             ))
         })?;
-        let context = format!("{} `cover_glass`", item.context);
+        let context = format!("{context} `cover_glass`");
         check_keys(table, &["thickness", "material"], &context)?;
         let cover = Item { table, context };
         design_layers.push(optobench_trace::objective::DesignLayer {
@@ -1429,10 +1536,49 @@ pub(crate) fn objective_kind(
         });
     }
     let design_sample = material("sample_medium")?.unwrap_or_else(|| immersion.clone());
+    // From the front to the design focus, and the shoulder: the parfocal distance is the
+    // shoulder to the focus. Without a pupil distance the pupil is at the shoulder.
+    let reach: f64 = design_layers.iter().map(|l| l.thickness).sum();
+    let parfocal = optional_positive("parfocal_distance")?;
+    if parfocal.is_some_and(|p| p <= reach) {
+        return Err(error(format!(
+            "{context}: the parfocal distance (shoulder to focus) must exceed the working distance and cover glass ({})",
+            millimetres(reach)
+        )));
+    }
+    let (pupil_distance, shoulder) = match optional_positive("pupil_distance")? {
+        Some(pupil_distance) => (
+            pupil_distance,
+            parfocal.map_or(0.0, |p| pupil_distance + reach - p),
+        ),
+        None => {
+            let parfocal = match parfocal {
+                Some(p) => p,
+                None => {
+                    if DEFAULT_PARFOCAL_DISTANCE <= reach {
+                        return Err(error(format!(
+                            "{context}: give `pupil_distance` or `parfocal_distance`: the default parfocal distance ({}) is not beyond the working distance and cover glass",
+                            millimetres(DEFAULT_PARFOCAL_DISTANCE)
+                        )));
+                    }
+                    assumed.push(format!(
+                        "parfocal distance {}",
+                        millimetres(DEFAULT_PARFOCAL_DISTANCE)
+                    ));
+                    DEFAULT_PARFOCAL_DISTANCE
+                }
+            };
+            assumed.push(format!(
+                "pupil at the shoulder: pupil distance {}",
+                millimetres(parfocal - reach)
+            ));
+            (parfocal - reach, 0.0)
+        }
+    };
     let objective = optobench_trace::objective::IdealObjective {
-        focal_length: item.positive("focal_length")?,
+        focal_length,
         na: item.positive("na")?,
-        pupil_distance: item.positive("pupil_distance")?,
+        pupil_distance,
         design_layers,
         design_sample,
     };
@@ -1441,14 +1587,17 @@ pub(crate) fn objective_kind(
     let group_delay_dispersion = item.optional_number("group_delay_dispersion_fs2", 0.0)?;
     if !(group_delay_dispersion.is_finite() && group_delay_dispersion >= 0.0) {
         return Err(error(format!(
-            "{}: `group_delay_dispersion_fs2` is a number, not negative",
-            item.context
+            "{context}: `group_delay_dispersion_fs2` is a number, not negative"
         )));
     }
     Ok(ElementKind::Objective {
         objective,
         diameter,
         group_delay_dispersion: group_delay_dispersion * 1e-30,
+        shoulder,
+        front_diameter: optional_positive("front_diameter")?,
+        drawn: true,
+        assumed,
     })
 }
 
@@ -2069,7 +2218,13 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
 
     for item in &elements {
         let id = item.text("id")?.to_owned();
-        let part = library_part(item, library)?;
+        // An objective reads its own `library` (its values, not surfaces).
+        let objective = item.table.get("kind").and_then(Value::as_str) == Some("objective");
+        let part = if objective {
+            None
+        } else {
+            library_part(item, library)?
+        };
         let kind = match (item.table.get("kind"), &part) {
             (None, Some(part)) if part.part_type.transmits() => "lens",
             (None, Some(_)) => "mirror",
@@ -2161,11 +2316,34 @@ pub fn parse_with(text: &str, lookups: &Lookups) -> Result<Scene, FileError> {
                 });
             }
             "objective" => {
-                check_keys(item.table, &with(position, OBJECTIVE_KEYS), &item.context)?;
+                let kind = match item.table.get("library") {
+                    None => {
+                        check_keys(item.table, &with(position, OBJECTIVE_KEYS), &item.context)?;
+                        objective_kind(item, lookup)?
+                    }
+                    Some(value) => {
+                        check_keys(
+                            item.table,
+                            &with(
+                                position,
+                                &["id", "kind", "library", "dof", "group_delay_dispersion_fs2"],
+                            ),
+                            &item.context,
+                        )?;
+                        let table = library_objective(value, library, item)?;
+                        objective_kind(
+                            &Item {
+                                table: &table,
+                                context: item.context.clone(),
+                            },
+                            lookup,
+                        )?
+                    }
+                };
                 scene.elements.push(Element {
                     id,
                     frame: placement.frame(item)?,
-                    kind: objective_kind(item, lookup)?,
+                    kind,
                 });
             }
             "sample" => {

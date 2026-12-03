@@ -5,7 +5,7 @@
 
 use optobench_math::Vec3;
 use optobench_scene::{Built, Owner};
-use optobench_trace::nonsequential::{Region, Shape};
+use optobench_trace::nonsequential::{Region, Role, Shape};
 
 /// Points on a rim circle.
 const RIM: usize = 48;
@@ -20,12 +20,54 @@ fn circle(radius: f64, z: impl Fn(f64) -> Option<f64>) -> Vec<Vec3> {
         .collect()
 }
 
+/// An objective's barrel (M22a): a circle at each corner of its outline, the outline itself
+/// at four angles, and the back aperture as a circle in the pupil plane (z = 0).
+pub(crate) fn barrel_lines(barrel: &optobench_scene::barrel::Barrel) -> Vec<Vec<Vec3>> {
+    let outline = barrel.outline();
+    let mut lines: Vec<Vec<Vec3>> = outline
+        .iter()
+        .filter(|(_, r)| *r > 0.0)
+        .map(|&(z, r)| circle(r, |_| Some(z)))
+        .collect();
+    for a in [0.0_f64, 0.25, 0.5, 0.75] {
+        let (c, s) = (
+            (a * core::f64::consts::TAU).cos(),
+            (a * core::f64::consts::TAU).sin(),
+        );
+        lines.push(
+            outline
+                .iter()
+                .map(|&(z, r)| Vec3::new(r * c, r * s, z))
+                .collect(),
+        );
+    }
+    lines.push(circle(0.5 * barrel.back_aperture, |_| Some(0.0)));
+    lines
+}
+
 /// The polylines of every face, grouped by owner (in `built.owners` order), each loop
-/// thinned to at most `max_points` points.
+/// thinned to at most `max_points` points. An objective with a barrel is drawn as its
+/// barrel (M22a), not as its planes.
 pub fn wireframe(built: &Built, max_points: usize) -> Vec<(Owner, Vec<Vec<Vec3>>)> {
     let mut items: Vec<(Owner, Vec<Vec<Vec3>>)> =
         built.owners.iter().map(|o| (*o, Vec::new())).collect();
+    for (owner, placement, barrel) in &built.barrels {
+        if let Some(item) = items.get_mut(*owner) {
+            item.1.extend(
+                barrel_lines(barrel)
+                    .into_iter()
+                    .map(|l| l.into_iter().map(|p| placement.apply_point(p)).collect()),
+            );
+        }
+    }
     for face in &built.system.faces {
+        if matches!(
+            face.role,
+            Role::Objective { .. } | Role::ObjectiveFront { .. }
+        ) && built.barrels.iter().any(|b| b.0 == face.owner)
+        {
+            continue;
+        }
         let to_scene = |p: Vec3| face.placement.apply_point(p);
         let lines: Vec<Vec<Vec3>> = match &face.shape {
             Shape::Brep(brep) => brep
