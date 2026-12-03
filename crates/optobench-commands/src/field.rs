@@ -46,7 +46,7 @@ pub(crate) fn request(
             .sources
             .iter()
             .position(|s| s.id == id)
-            .ok_or_else(|| invalid(format!("no source `{id}`")))?,
+            .ok_or_else(|| invalid(crate::trace::no_source(scene, id)))?,
         None => scene
             .sources
             .iter()

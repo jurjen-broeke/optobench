@@ -1207,6 +1207,7 @@ pub fn entry(
     }
     if table == "source" && entry["id"].is_string() {
         operations.extend(spectrum_field(ui, drafts, &base, &target, entry, context));
+        operations.extend(ray_colour_field(ui, &base, &target, entry));
     }
     if table == "cube" {
         operations.extend(cube_optics(ui, &base, &target, entry, context));
@@ -1235,9 +1236,13 @@ pub fn entry(
                 }
                 // Edited above.
                 let own = match table {
-                    "source" => {
-                        ["spectrum_table", "wavelength_um", "line_width_nm"].contains(&key.as_str())
-                    }
+                    "source" => [
+                        "spectrum_table",
+                        "wavelength_um",
+                        "line_width_nm",
+                        "ray_colour",
+                    ]
+                    .contains(&key.as_str()),
                     "cube" => ["exciter", "beamsplitter", "emitter"].contains(&key.as_str()),
                     _ => false,
                 };
@@ -1351,6 +1356,40 @@ pub fn entry(
         op["op"] = json!("remove");
         operations.push(op);
     }
+    operations
+}
+
+/// How a source's rays are coloured (`ray_colour`, M22b): by how each ended (the
+/// default, not written) or by its wavelength.
+fn ray_colour_field(ui: &mut Ui, base: &str, target: &Value, entry: &Value) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let now = entry["ray_colour"].as_str().unwrap_or("end");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("rays coloured by").color(DARK.text_dim))
+            .on_hover_text("View › Colour by Wavelength colours every source's rays by wavelength");
+        egui::ComboBox::from_id_salt(format!("{base}/ray_colour"))
+            .selected_text(if now == "wavelength" {
+                "wavelength"
+            } else {
+                "how they ended"
+            })
+            .show_ui(ui, |ui| {
+                for (value, label) in [("end", "how they ended"), ("wavelength", "wavelength")] {
+                    if ui.selectable_label(now == value, label).clicked() && now != value {
+                        let mut op = target.clone();
+                        if value == "end" {
+                            op["op"] = json!("unset");
+                            op["key"] = json!("ray_colour");
+                        } else {
+                            op["op"] = json!("set");
+                            op["key"] = json!("ray_colour");
+                            op["value"] = json!(value);
+                        }
+                        operations.push(op);
+                    }
+                }
+            });
+    });
     operations
 }
 

@@ -48,7 +48,7 @@ pub(crate) fn emission(parameters: &Parameters) -> Result<Value, CommandError> {
             .sources
             .iter()
             .position(|s| s.id == id)
-            .ok_or_else(|| invalid(&format!("no source `{id}`")))?,
+            .ok_or_else(|| invalid(&crate::trace::no_source(&scene, id)))?,
         None => scene
             .sources
             .iter()
@@ -75,7 +75,7 @@ pub(crate) fn emission(parameters: &Parameters) -> Result<Value, CommandError> {
                 .sources
                 .iter()
                 .position(|s| s.id == laser)
-                .ok_or_else(|| invalid(&format!("no source `{laser}`")))?;
+                .ok_or_else(|| invalid(&crate::trace::no_source(&scene, laser)))?;
             let focus = text(parameters, "focus")?.ok_or_else(|| {
                 invalid("`excited_by` needs `focus`, the detector at the laser's focus")
             })?;

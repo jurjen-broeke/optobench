@@ -597,6 +597,9 @@ pub enum End {
 pub struct RayRecord {
     /// The ray as launched.
     pub launched: Ray,
+    /// Which launch of [`NonSequentialSystem::trace_launches`] it comes from, split-off
+    /// rays included (M22b); 0 when traced otherwise.
+    pub launch: usize,
     /// The ray at the end: position of the last hit (or the start, if it escaped at
     /// once), last direction and remaining power.
     pub ray: Ray,
@@ -1098,6 +1101,7 @@ impl NonSequentialSystem {
         let origin = branch.parent.unwrap_or(launched);
         let mut record = RayRecord {
             launched,
+            launch: 0,
             ray: launched,
             points: vec![launched.position],
             optical_paths: vec![launched.optical_path],
@@ -1632,9 +1636,12 @@ impl NonSequentialSystem {
         let mut ledger = Ledger::default();
         let mut records = Vec::with_capacity(trees.iter().map(Vec::len).sum());
         // Booked in the rays' order, so the sums do not depend on the threads.
-        for record in trees.into_iter().flatten() {
-            ledger.add(&record);
-            records.push(record);
+        for (launch, tree) in trees.into_iter().enumerate() {
+            for mut record in tree {
+                record.launch = launch;
+                ledger.add(&record);
+                records.push(record);
+            }
         }
         (records, ledger)
     }

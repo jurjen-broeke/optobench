@@ -456,7 +456,7 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
                 .sources
                 .iter()
                 .position(|s| s.id == id)
-                .ok_or_else(|| invalid(format!("no source `{id}`")))?,
+                .ok_or_else(|| invalid(crate::trace::no_source(&scene, id)))?,
             None => scene
                 .sources
                 .iter()
@@ -537,7 +537,7 @@ fn of_design(parameters: &Parameters, kind: &str) -> Result<Graph, CommandError>
                     .sources
                     .iter()
                     .position(|s| s.id == id)
-                    .ok_or_else(|| invalid(format!("no source `{id}`")))?,
+                    .ok_or_else(|| invalid(crate::trace::no_source(&scene, id)))?,
                 None => scene
                     .sources
                     .iter()

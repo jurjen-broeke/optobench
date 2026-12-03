@@ -33,8 +33,12 @@ pub struct Extras {
     pub moving: Option<crate::moving::MoveTool>,
     /// A new item waiting for a hole to be clicked.
     pub placing: Option<Placing>,
-    /// Whether rays are coloured by their wavelength rather than by how they ended.
+    /// Whether every source's rays are coloured by their wavelength rather than by how
+    /// they ended (View › Colour by Wavelength); off, each source as it says
+    /// (`ray_colour`, M22b).
     pub by_wavelength: bool,
+    /// Sources whose rays are not drawn, by id (the view only, not saved; M22b).
+    pub hidden_sources: std::collections::BTreeSet<String>,
 }
 
 /// A new item waiting to be placed on a table layout: a click on the board puts it on
@@ -374,6 +378,25 @@ pub fn show(
         ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
     });
     let by_wavelength = extras.by_wavelength;
+    let hidden_sources = extras.hidden_sources.clone();
+    // The sources that colour their rays by wavelength (`ray_colour`, M22b).
+    let coloured: std::collections::BTreeSet<String> = scene
+        .map(|s| {
+            s.design["source"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["ray_colour"] == "wavelength")
+                .filter_map(|e| e["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rays_look = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (by_wavelength, show_rays, &hidden_sources, &coloured).hash(&mut h);
+        h.finish()
+    };
     let ray_paths = |doc: &Document| -> Vec<(Vec<V3>, Color32)> {
         let Some(trace) = &doc.trace else {
             return Vec::new();
@@ -381,6 +404,7 @@ pub fn show(
         trace
             .rays
             .iter()
+            .filter(|ray| !hidden_sources.contains(&ray.source))
             .map(|ray| {
                 let mut points = ray.points.clone();
                 if ray.end == "escaped" {
@@ -388,7 +412,7 @@ pub fn show(
                         points.push([0, 1, 2].map(|k| last[k] + ray.direction[k] * 0.3 * reach));
                     }
                 }
-                let colour = if by_wavelength {
+                let colour = if by_wavelength || coloured.contains(&ray.source) {
                     let c = wavelength_colour(ray.wavelength);
                     if ray.generation == 0 {
                         c
@@ -449,9 +473,7 @@ pub fn show(
                     section: plane,
                     accent: accent.fill,
                     rays: &segments,
-                    rays_version: doc.trace_version * 4
-                        + 2 * u64::from(by_wavelength)
-                        + u64::from(show_rays),
+                    rays_version: doc.trace_version.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ rays_look,
                     board,
                     show_board,
                 },

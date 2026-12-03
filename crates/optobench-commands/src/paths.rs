@@ -128,7 +128,7 @@ pub(crate) fn fluorescence(parameters: &Parameters) -> Result<Value, CommandErro
     let dark = number(parameters, "dark_per_s")?.unwrap_or(0.0);
     let exposure = number(parameters, "exposure_s")?.unwrap_or(1.0);
     let s = signals(&scene, &on, &f, &l).map_err(fail)?;
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = scene.notes.clone();
     for x in &s.fluorescence {
         if x.outside > 1e-3 {
             warnings.push(format!(
@@ -266,11 +266,16 @@ pub(crate) fn separation(parameters: &Parameters) -> Result<Value, CommandError>
     )?;
     let (scene, path) = moved_scene(parameters)?;
     let settings = separation_settings(parameters)?;
-    let paths = separated(&scene, &settings)
-        .map_err(|e| CommandError::new(ErrorCode::Failed, format!("{path}: {e}")))?;
+    let paths = separated(&scene, &settings).map_err(|e| {
+        CommandError::new(
+            ErrorCode::Failed,
+            format!("{path}: {e}{}", crate::trace::notes_said(&scene)),
+        )
+    })?;
     Ok(json!({
         "scene": path,
         "paths": paths.iter().map(path_json).collect::<Vec<_>>(),
+        "warnings": scene.notes,
     }))
 }
 

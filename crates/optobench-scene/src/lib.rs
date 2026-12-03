@@ -663,6 +663,11 @@ pub struct Scene {
     pub tolerances: Vec<tolerance::Tolerance>,
     /// Light paths (M21g): which sources are on together, and what for.
     pub light_paths: Vec<LightPath>,
+    /// Sources the design turns off (`enabled = false`, M22b), by id: left out of
+    /// `sources`, so nothing traces them.
+    pub off: Vec<String>,
+    /// What reading the design left out, in words, for the results to say (M22b).
+    pub notes: Vec<String>,
     /// Actuators (M21g): what stimulating light acts on.
     pub actuators: Vec<Actuator>,
 }
@@ -681,7 +686,7 @@ pub enum Purpose {
 pub struct LightPath {
     /// Unique id among the light paths.
     pub id: String,
-    /// The sources' ids.
+    /// The sources' ids (those turned on: see [`Scene::off`]).
     pub sources: Vec<String>,
     /// What it is for.
     pub purpose: Purpose,
@@ -1622,6 +1627,15 @@ impl Scene {
         let launches = self.launches(built);
         let (records, ledger) = built.system.trace_launches(launches);
         self.results(built, records, ledger)
+    }
+
+    /// Per launch of [`Scene::launches`], the source (index) that makes it (M22b).
+    pub fn launch_sources(&self) -> Vec<usize> {
+        self.sources
+            .iter()
+            .enumerate()
+            .flat_map(|(k, s)| std::iter::repeat_n(k, Self::launch_lines(s).len()))
+            .collect()
     }
 
     /// What every source launches into `built`.

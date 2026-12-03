@@ -497,8 +497,8 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
         "clipping": clipping,
         "parts": crate::parts::matches_json(&parts),
         "dofs": dofs_json(&scene),
-        "warnings": range_warnings(&scene, small)
-            .into_iter()
+        "warnings": scene.notes.iter().cloned()
+            .chain(range_warnings(&scene, small))
             .chain(curve_warnings(&traced))
             .chain(unfollowed_warning(ledger.unfollowed, ledger.launched))
             .collect::<Vec<_>>(),
@@ -533,6 +533,9 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
     if ledger.unfollowed > 0.0 {
         result["ledger"]["unfollowed_w"] = json!(ledger.unfollowed);
     }
+    if !scene.off.is_empty() {
+        result["off"] = json!(scene.off);
+    }
     if let Some(n) = parameters.get("ray_paths") {
         let n = n.as_u64().ok_or_else(|| {
             CommandError::new(
@@ -540,7 +543,7 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
                 "`ray_paths` must be a whole number",
             )
         })? as usize;
-        result["ray_paths"] = ray_paths(&traced, n);
+        result["ray_paths"] = ray_paths(&scene, &traced, n);
     }
     if let Some(output) = text(parameters, "svg")? {
         let drawing = svg::layout(&scene, &built, &traced, view, rays_drawn);
@@ -548,6 +551,26 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
         result["svg"] = json!(output);
     }
     Ok(result)
+}
+
+/// Why a source asked for by id is not there: turned off in the design (M22b), or none of
+/// that name.
+pub(crate) fn no_source(scene: &optobench_scene::Scene, id: &str) -> String {
+    if scene.off.iter().any(|o| o == id) {
+        format!("source `{id}` is turned off (`enabled = false`)")
+    } else {
+        format!("no source `{id}`")
+    }
+}
+
+/// The design's notes (sources turned off, paths left out) after an error, in brackets;
+/// empty without any.
+pub(crate) fn notes_said(scene: &optobench_scene::Scene) -> String {
+    if scene.notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", scene.notes.join("; "))
+    }
 }
 
 fn round(x: f64) -> f64 {
@@ -559,9 +582,14 @@ fn point(p: optobench_math::Vec3) -> Value {
 }
 
 /// The first `n` rays' paths, main paths first: points (mm), how each ended, its power
-/// and, for a ray that left the scene, its last direction.
-fn ray_paths(traced: &optobench_scene::SceneTrace, n: usize) -> Value {
+/// and, for a ray that left the scene, its last direction; and the source it comes from.
+fn ray_paths(
+    scene: &optobench_scene::Scene,
+    traced: &optobench_scene::SceneTrace,
+    n: usize,
+) -> Value {
     use optobench_trace::nonsequential::End;
+    let owners = scene.launch_sources();
     let mut order: Vec<&optobench_trace::nonsequential::RayRecord> =
         traced.records.iter().collect();
     order.sort_by_key(|r| r.generation);
@@ -585,6 +613,7 @@ fn ray_paths(traced: &optobench_scene::SceneTrace, n: usize) -> Value {
                     "wavelength_um": r.ray.wavelength,
                     "generation": r.generation,
                     "direction": point(r.ray.direction),
+                    "source": owners.get(r.launch).map(|&k| scene.sources[k].id.as_str()),
                 })
             })
             .collect::<Vec<_>>()
@@ -950,7 +979,10 @@ pub(crate) fn gaussian(parameters: &Parameters) -> Result<Value, CommandError> {
             .iter()
             .position(|s| s.id == id)
             .ok_or_else(|| {
-                CommandError::new(ErrorCode::InvalidParameters, format!("no source `{id}`"))
+                CommandError::new(
+                    ErrorCode::InvalidParameters,
+                    crate::trace::no_source(&scene, id),
+                )
             })?,
         None => scene
             .sources

@@ -117,7 +117,7 @@ pub(crate) fn illumination(parameters: &Parameters) -> Result<Value, CommandErro
     let arrivals = at_sample(&scene, detector)
         .map_err(|e| CommandError::new(ErrorCode::Failed, format!("{path}: {e}")))?;
     let d = &scene.detectors[detector];
-    let mut warnings = Vec::new();
+    let mut warnings = scene.notes.clone();
     let sources: Vec<Value> = arrivals
         .iter()
         .map(|a| {
@@ -220,7 +220,7 @@ fn source_of(scene: &Scene, parameters: &Parameters) -> Result<Vec<usize>, Comma
             .iter()
             .position(|s| s.id == id)
             .map(|k| vec![k])
-            .ok_or_else(|| invalid(format!("no source `{id}`"))),
+            .ok_or_else(|| invalid(crate::trace::no_source(scene, id))),
     }
 }
 
@@ -269,7 +269,7 @@ pub(crate) fn leak(parameters: &Parameters) -> Result<Value, CommandError> {
     }
     let ratio = ratio.unwrap_or(10.0);
     let mut sources = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = scene.notes.clone();
     for index in source_of(&scene, parameters)? {
         let l = leaks(&scene, index, &settings)
             .map_err(|e| CommandError::new(ErrorCode::Failed, format!("{path}: {e}")))?;

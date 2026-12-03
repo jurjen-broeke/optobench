@@ -2596,21 +2596,73 @@ impl App {
                             }
                         });
                 }
-                egui::CollapsingHeader::new(format!("Sources ({})", scene.sources.len()))
+                // Every source of the design, those turned off too (M22b): an eye that shows
+                // or hides its rays (the view only), a switch that turns it on or off (saved).
+                let sources: Vec<Value> = scene.design["source"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut switched = Vec::new();
+                egui::CollapsingHeader::new(format!("Sources ({})", sources.len()))
                     .default_open(true)
                     .show(ui, |ui| {
-                        for s in &scene.sources {
+                        for entry in &sources {
+                            let Some(id) = entry["id"].as_str() else {
+                                continue;
+                            };
+                            let enabled = entry["enabled"].as_bool().unwrap_or(true);
                             ui.horizontal(|ui| {
-                                swatch(ui, crate::viewport::ray_colour("detected", 0));
-                                let on = self.focus.as_ref()
-                                    == Some(&("source".to_owned(), s.id.clone()));
-                                if ui.selectable_label(on, &s.id).clicked() {
-                                    self.focus = (!on).then(|| ("source".to_owned(), s.id.clone()));
+                                let mut shown = !self.view.hidden_sources.contains(id);
+                                if ui
+                                    .checkbox(&mut shown, "")
+                                    .on_hover_text("Show or hide its rays (the view only)")
+                                    .changed()
+                                {
+                                    if shown {
+                                        self.view.hidden_sources.remove(id);
+                                    } else {
+                                        self.view.hidden_sources.insert(id.to_owned());
+                                    }
+                                }
+                                let colour = if entry["ray_colour"] == "wavelength" {
+                                    let w = entry["wavelength_um"]
+                                        .as_f64()
+                                        .or_else(|| entry["spectrum"][0][0].as_f64())
+                                        .unwrap_or(0.55);
+                                    crate::viewport::wavelength_colour(w)
+                                } else {
+                                    crate::viewport::ray_colour("detected", 0)
+                                };
+                                swatch(ui, colour);
+                                let focused = self.focus.as_ref()
+                                    == Some(&("source".to_owned(), id.to_owned()));
+                                let label = if enabled {
+                                    RichText::new(id)
+                                } else {
+                                    RichText::new(format!("{id}  ·  off")).color(DARK.text_dim)
+                                };
+                                if ui.selectable_label(focused, label).clicked() {
+                                    self.focus = (!focused).then(|| ("source".to_owned(), id.to_owned()));
                                     self.selected = None;
+                                }
+                                let mut on = enabled;
+                                if ui
+                                    .toggle_value(&mut on, if enabled { "on" } else { "off" })
+                                    .on_hover_text("Turn it on or off: a source that is off is not traced (saved in the design)")
+                                    .clicked()
+                                {
+                                    switched.push(if on {
+                                        json!({ "op": "unset", "table": "source", "id": id, "key": "enabled" })
+                                    } else {
+                                        json!({ "op": "set", "table": "source", "id": id, "key": "enabled", "value": false })
+                                    });
                                 }
                             });
                         }
                     });
+                if !switched.is_empty() {
+                    self.apply(switched);
+                }
                 let optics: Vec<usize> = (0..scene.items.len())
                     .filter(|&i| {
                         matches!(
@@ -4294,6 +4346,89 @@ mod exit {
                 .is_some(),
             "named"
         );
+    }
+
+    #[test]
+    fn each_source_is_shown_hidden_turned_off_and_coloured_on_its_own() {
+        // Two beams: `blue` (0.45 µm) on the axis and `red` (0.65 µm) beside it.
+        let dir = scratch("sources");
+        let path = dir.join("two.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"planar\"\n\n\
+             [[source]]\nid = \"blue\"\nkind = \"collimated\"\nwavelength_um = 0.45\npower_w = 1.0\n\
+             diameter = 1.0\nrings = 2\nat = 0\n\n\
+             [[source]]\nid = \"red\"\nkind = \"collimated\"\nwavelength_um = 0.65\npower_w = 1.0\n\
+             diameter = 1.0\nrings = 2\nat = 0\noffset = [0, 3]\n\n\
+             [[detector]]\nid = \"screen\"\nat = 50\nsize = [20, 20]\npixels = [8, 8]\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        click(&mut h, "Trace");
+        let sources = |h: &Harness<'static, App>| -> std::collections::BTreeSet<String> {
+            h.state()
+                .doc
+                .as_ref()
+                .and_then(|d| d.trace.as_ref())
+                .map(|t| t.rays.iter().map(|r| r.source.clone()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            sources(&h),
+            ["blue", "red"].map(str::to_owned).into_iter().collect()
+        );
+        // The eye hides a source's rays in the view only.
+        h.state_mut().view.hidden_sources.insert("red".into());
+        h.step();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .expect("read")
+                .contains("enabled")
+        );
+        // The switch turns it off in the design: it is no longer traced, and said so.
+        let switches: Vec<_> = h.query_all_by_label("on").collect();
+        assert_eq!(switches.len(), 2, "one switch per source");
+        switches[1].click();
+        h.step();
+        settle(&mut h);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("enabled = false"), "{text}");
+        click(&mut h, "Trace");
+        assert_eq!(
+            sources(&h),
+            ["blue"].map(str::to_owned).into_iter().collect()
+        );
+        assert!(
+            h.state().doc.as_ref().is_some_and(|d| d
+                .messages
+                .iter()
+                .any(|m| m.text.contains("source `red` is turned off"))),
+            "said"
+        );
+        assert!(h.query_by_label("red  ·  off").is_some(), "listed as off");
+        // And on again.
+        click(&mut h, "off");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("enabled"), "{text}");
+        // A source's rays coloured by its wavelength, in its Properties.
+        click(&mut h, "blue");
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| c.value().is_some_and(|v| v.contains("how they ended")))
+            .expect("the colour's list")
+            .click();
+        h.step();
+        h.step();
+        // The list's entry, drawn last ("wavelength" is a label in the light's row too).
+        h.query_all_by_label("wavelength")
+            .last()
+            .expect("the entry")
+            .click();
+        h.step();
+        settle(&mut h);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("ray_colour = \"wavelength\""), "{text}");
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
     }
 
     #[test]

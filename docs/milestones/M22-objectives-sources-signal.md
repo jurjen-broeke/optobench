@@ -1,6 +1,6 @@
 # M22 Objectives, sources and the signal
 
-Drafted 2026-12-03, started the same day; M22a done the same day. Asked for by the user after building
+Drafted 2026-12-03, started the same day; M22a and M22b done the same day. Asked for by the user after building
 layouts in the window (0.18.0):
 
 - an objective that shows which way it faces and where its back aperture is, given by
@@ -34,6 +34,8 @@ With the user (2026-12-02 and 2026-12-03):
   after its magnification
 - The order: objectives (a), sources (b), then fluorescence and the merits (c). The
   milestone is written first
+- Q1 (2026-12-03): the pupil at the shoulder is a fair estimate where the user gives no
+  `pupil_distance`; not always right, but close for most objectives
 
 ## Scope
 
@@ -138,16 +140,25 @@ Done 2026-12-03.
 
 ## M22b Sources
 
-- [ ] Each traced ray records its source (`trace`'s rays: `source`)
-- [ ] A source may be turned off (`enabled = false`, default true): it is not traced and adds
-      nothing to any analysis, and the analyses say which sources were left out. A light
-      path whose sources are all off is skipped, with a note
-- [ ] In the window:
-  - each source in the browser has an eye that shows or hides its rays (the view only,
-    not saved in the design) and a switch that turns it on or off (saved);
-  - Properties chooses its rays' colour: by wavelength, or by how they ended (the
-    default, as now);
-  - View › Colour by Wavelength stays, and sets every source at once
+Done 2026-12-03.
+
+- [x] Each traced ray records its source: `RayRecord::launch` names its launch, split-off rays
+      included, and `Scene::launch_sources` the source of each; `trace`'s rays carry
+      `source`
+- [x] A source may be turned off (`enabled = false`, default true). It is left out as the
+      design is read (`Scene::off`), so it is not traced and adds nothing to any analysis.
+      `trace`, `illumination`, `leak`, `fluorescence` and `separation` say so in their
+      warnings, and `trace` lists it (`off`). A command asked for it by name says it is
+      off. A light path keeps its other sources; one whose sources are all off is left out,
+      with a note
+- [x] In the window:
+  - the browser lists every source of the design, those turned off too, each with an eye
+    that shows or hides its rays (the view only, not saved) and a switch that turns it on
+    or off (saved);
+  - Properties chooses its rays' colour, by how they ended (the default, as before) or by
+    wavelength (`ray_colour`, saved);
+  - View › Colour by Wavelength stays: when on, every source's rays are coloured by
+    wavelength; when off, each source's as it says
 
 ## M22c Fluorescence at the sample, and the merits
 
@@ -189,20 +200,18 @@ Made-up values, closed forms and literature only.
       golden result unchanged (`tests/objective_library.rs`, `barrel`, and the window test
       `an_objective_by_magnification_is_kept_in_the_library_and_placed_again`). The M21
       exit test keeps its objective: 20× with a 180 mm tube lens is its f = 9 mm
-- [ ] b: a source turned off traces as the design without it; each ray's source is the one
-      that launched it, through splits
+- [x] b: a source turned off traces as the design without it; each ray's source is the one
+      that launched it, through splits (`tests/sources_on_and_off.rs`, and the window test
+      `each_source_is_shown_hidden_turned_off_and_coloured_on_its_own`)
 - [ ] c: the response to wavelength against the curves folded by hand (1e-9); a test dye's
       Gaussians against their closed form; `signal` equals `fluorescence`; `irradiance`
       against a Gaussian beam's closed form at and off its waist
 
 ## Open questions
 
-- **Q1** The pupil (back focal plane) is put at the shoulder when the user gives no
-  `pupil_distance`. Makers rarely give it. Is the shoulder a fair start, or should it sit
-  inside the barrel?
 - **Q2** Should the barrel clip rays (vignetting by the nose and the body), or stay a drawing?
 - **Q3** `irradiance` from the beam's RMS radius, or from the irradiance map's peak with a
   smoothing kernel?
 - Names to pass `cargo xtask naming` and the read-aloud check when they are added:
   `magnification`, `tube_lens`, `parfocal_distance`, `front_diameter`,
-  `part-from-objective`, `enabled`, `signal`, `irradiance`.
+  `part-from-objective`, `enabled`, `ray_colour`, `signal`, `irradiance`.

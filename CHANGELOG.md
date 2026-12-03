@@ -3,6 +3,18 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.20.0 (2026-12-03)
+
+- M22b, sources on their own: a source can be turned off (`enabled = false`). It is then not
+  traced and adds to no analysis; the results say so, and a light path keeps its other
+  sources, or is left out when all are off.
+- Each traced ray names the source that launched it, split-off rays too (`trace`'s rays,
+  `source`).
+- In the window, every source in the browser has an eye that shows or hides its rays (the
+  view only) and a switch that turns it on or off. Properties colours its rays by how they
+  ended or by wavelength (`ray_colour`); View › Colour by Wavelength still colours every
+  source's.
+
 ## 0.19.0 (2026-12-03)
 
 - M22a, objectives as their makers give them: magnification and NA with the tube lens the
