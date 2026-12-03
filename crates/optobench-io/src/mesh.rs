@@ -6,7 +6,7 @@
 use optobench_math::Vec3;
 use optobench_scene::{Built, Owner};
 use optobench_surfaces::brep::{Fineness, Mesh};
-use optobench_trace::nonsequential::{Region, Shape};
+use optobench_trace::nonsequential::{Region, Role, Shape};
 
 /// Segments around a tube or a lens rim.
 const AROUND: usize = 64;
@@ -134,12 +134,69 @@ fn tube(radius: f64, length: f64) -> Mesh {
     grid(&rows, true, |_, _| true)
 }
 
+/// A surface of revolution about z through `outline`'s (z, radius) points, one band per
+/// segment with its own normal (outward for an outline run from back to front).
+pub(crate) fn revolved(outline: &[(f64, f64)]) -> Mesh {
+    let mut mesh = Mesh::default();
+    for w in outline.windows(2) {
+        let ((z0, r0), (z1, r1)) = (w[0], w[1]);
+        let (dz, dr) = (z1 - z0, r1 - r0);
+        let length = dz.hypot(dr);
+        if length == 0.0 {
+            continue;
+        }
+        let (normal_r, normal_z) = (dz / length, -dr / length);
+        let rows: Vec<Vec<(Vec3, Vec3)>> = [(z0, r0), (z1, r1)]
+            .iter()
+            .map(|&(z, r)| {
+                (0..AROUND)
+                    .map(|j| {
+                        let a = core::f64::consts::TAU * j as f64 / AROUND as f64;
+                        let (c, s) = (a.cos(), a.sin());
+                        (
+                            Vec3::new(r * c, r * s, z),
+                            Vec3::new(normal_r * c, normal_r * s, normal_z),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        mesh.append(&grid(&rows, true, |_, _| true));
+    }
+    mesh
+}
+
 /// Every face as triangles, grouped by owner (in `built.owners` order), in the scene
-/// frame.
+/// frame. An objective with a barrel is drawn as its barrel (M22a), not as its planes.
 pub fn meshes(built: &Built, fineness: Fineness) -> Vec<(Owner, Mesh)> {
     let mut items: Vec<(Owner, Mesh)> =
         built.owners.iter().map(|o| (*o, Mesh::default())).collect();
+    for (owner, placement, barrel) in &built.barrels {
+        let local = revolved(&barrel.outline());
+        if let Some(item) = items.get_mut(*owner) {
+            item.1.append(&Mesh {
+                positions: local
+                    .positions
+                    .iter()
+                    .map(|p| placement.apply_point(*p))
+                    .collect(),
+                normals: local
+                    .normals
+                    .iter()
+                    .map(|n| placement.apply_vector(*n))
+                    .collect(),
+                triangles: local.triangles,
+            });
+        }
+    }
     for face in &built.system.faces {
+        if matches!(
+            face.role,
+            Role::Objective { .. } | Role::ObjectiveFront { .. }
+        ) && built.barrels.iter().any(|b| b.0 == face.owner)
+        {
+            continue;
+        }
         let local = match &face.shape {
             Shape::Brep(brep) => brep.tessellate(fineness),
             Shape::Cylinder { radius, length } => tube(*radius, *length),

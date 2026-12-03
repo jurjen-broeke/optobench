@@ -237,6 +237,14 @@ const STANDARD: &[Command] = &[
         handler: parts::part_from_step,
     },
     Command {
+        id: "part-from-objective",
+        label: "Objective to Library",
+        icon: "import-part",
+        effect: Effect::Write,
+        summary: "make an objective's library part from its magnification, NA, tube lens and working distance, and store it",
+        handler: parts::part_from_objective,
+    },
+    Command {
         id: "curves",
         label: "Curves",
         icon: "curve",

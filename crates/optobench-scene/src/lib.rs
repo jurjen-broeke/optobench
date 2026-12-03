@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod barrel;
 pub mod clearance;
 pub mod dof;
 pub mod layout;
@@ -235,6 +236,15 @@ pub enum ElementKind {
         /// laser's wavelength: the ideal objective has no glass of its own, so pulses
         /// through it pick up this much (M11b). 0 if unknown.
         group_delay_dispersion: f64,
+        /// Where its shoulder is, in its frame (mm; the pupil plane is z = 0), for its
+        /// drawing (M22a).
+        shoulder: f64,
+        /// The nose's diameter at the front (mm), when the design gives it.
+        front_diameter: Option<f64>,
+        /// Whether its barrel is drawn: not where a CAD body stands for it.
+        drawn: bool,
+        /// What the design did not give and was assumed, in words.
+        assumed: Vec<String>,
     },
     /// A sample: flat layers from the frame's origin along +z, between the medium above
     /// the first face (the immersion) and the one below the last.
@@ -723,6 +733,9 @@ pub struct Built {
     /// Per source with a continuous spectrum its first band in the system, and how many it
     /// has.
     pub source_bands: Vec<Option<(usize, usize)>>,
+    /// The objectives' barrels, drawn and not traced (M22a): the owner (index into
+    /// `owners`), the objective's placement, and its barrel in its frame.
+    pub barrels: Vec<(usize, optobench_math::Transform, barrel::Barrel)>,
 }
 
 /// What the direct light left in one part of a sample (W).
@@ -839,6 +852,7 @@ impl Scene {
         // The first face of each sample, for finding what is in front of an objective.
         let mut sample_tops: Vec<usize> = Vec::new();
         let mut sample_media: Vec<(usize, String, usize)> = Vec::new();
+        let mut barrels = Vec::new();
 
         for (index, element) in self.elements.iter().enumerate() {
             let owner = owners.len();
@@ -969,9 +983,19 @@ impl Scene {
                 ElementKind::Objective {
                     objective,
                     diameter,
+                    shoulder,
+                    front_diameter,
+                    drawn,
                     ..
                 } => {
                     let id = &element.id;
+                    if *drawn {
+                        barrels.push((
+                            owner,
+                            transform,
+                            barrel::Barrel::of(objective, *diameter, *shoulder, *front_diameter),
+                        ));
+                    }
                     if !(objective.focal_length > 0.0
                         && objective.na > 0.0
                         && objective.pupil_distance > 0.0)
@@ -1407,6 +1431,7 @@ impl Scene {
             sample_media,
             monitors,
             source_bands: Vec::new(),
+            barrels,
         };
         built.source_bands = self.add_bands(&mut built);
         Ok(built)

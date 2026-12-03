@@ -178,7 +178,10 @@ fn assumed(scene: &optobench_scene::Scene) -> Vec<Value> {
         .elements
         .iter()
         .filter_map(|e| match &e.kind {
-            optobench_scene::ElementKind::Plate { assumed, .. } if !assumed.is_empty() => {
+            optobench_scene::ElementKind::Plate { assumed, .. }
+            | optobench_scene::ElementKind::Objective { assumed, .. }
+                if !assumed.is_empty() =>
+            {
                 Some(json!({ "id": e.id, "values": assumed }))
             }
             _ => None,
@@ -720,6 +723,19 @@ pub(crate) fn view(parameters: &Parameters) -> Result<Value, CommandError> {
             if let (Owner::Element(i), Some(object)) = (owner, item.as_object_mut()) {
                 if let Some(lens) = lens_json(&scene, &scene.elements[i].kind) {
                     object.insert("lens".into(), lens);
+                }
+            }
+            // An objective's first-order values, for its editor (M22a).
+            if let (Owner::Element(i), Some(object)) = (owner, item.as_object_mut()) {
+                if let ElementKind::Objective { objective, .. } = &scene.elements[i].kind {
+                    object.insert(
+                        "objective".into(),
+                        json!({
+                            "focal_length_mm": objective.focal_length,
+                            "back_aperture_mm": 2.0 * objective.pupil_radius(),
+                            "pupil_distance_mm": objective.pupil_distance,
+                        }),
+                    );
                 }
             }
             // A CAD body's own axes in the scene frame: a sidecar names faces in them

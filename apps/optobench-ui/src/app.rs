@@ -257,12 +257,12 @@ fn filter_list(ui: &mut egui::Ui, form: &mut AddForm, class: Class) -> bool {
 /// The library parts to choose from; true when one was clicked.
 fn part_list(ui: &mut egui::Ui, form: &mut AddForm) -> bool {
     if form.parts.is_empty() {
-        ui.label(
-            RichText::new(
-                "None yet: drop a lens's STEP file, or a part file, on the window to add one",
-            )
-            .color(DARK.text_dim),
-        );
+        let none = if form.kind == Type::LibraryObjective {
+            "None yet: add an Ideal objective with Keep in my library, or drop a part file on the window"
+        } else {
+            "None yet: drop a lens's STEP file, or a part file, on the window to add one"
+        };
+        ui.label(RichText::new(none).color(DARK.text_dim));
         return false;
     }
     let mut chosen = None;
@@ -278,7 +278,8 @@ fn part_list(ui: &mut egui::Ui, form: &mut AddForm) -> bool {
                 }
                 let glass = p["glass"].as_array().cloned().unwrap_or_default();
                 let air = glass.iter().filter(|g| *g == "standard-air").count();
-                let what = match (form.kind, glass.len() - air, air > 0) {
+                let what = match (form.kind, glass.len().saturating_sub(air), air > 0) {
+                    (Type::LibraryObjective, _, _) => objective_summary(p),
                     (Type::LibraryMirror, _, _) => "mirror".to_owned(),
                     (_, 1, _) => "singlet".to_owned(),
                     (_, 2, false) => "cemented doublet".to_owned(),
@@ -310,6 +311,20 @@ fn part_list(ui: &mut egui::Ui, form: &mut AddForm) -> bool {
         }
         None => false,
     }
+}
+
+/// A library objective in a line: magnification, NA, immersion, its focal length and
+/// back aperture.
+fn objective_summary(part: &Value) -> String {
+    let number = |key: &str| part[key].as_f64().unwrap_or(f64::NAN);
+    format!(
+        "{}× / {:.2} {} · f {:.2} mm · back aperture Ø{:.1} mm",
+        number("magnification"),
+        number("na"),
+        part["immersion"].as_str().unwrap_or("air"),
+        number("focal_length_mm"),
+        number("back_aperture_mm"),
+    )
 }
 
 /// A cube's set to choose, and what to pick of it; the set clicked, if one was.
@@ -1039,6 +1054,7 @@ impl App {
         let library = match kind {
             Type::LibraryLens => Some("lens"),
             Type::LibraryMirror => Some("mirror"),
+            Type::LibraryObjective => Some("objective"),
             _ => None,
         };
         if let Some(part_type) = library {
@@ -1079,6 +1095,48 @@ impl App {
                 .ok()
         };
         crate::add::piece(form.kind, &form.answers, &form.filling, &index)
+    }
+
+    /// Stores an objective the Add form made in the parts library (`part-from-objective`),
+    /// under the name typed or one from its magnification; its key, or why not.
+    fn store_objective(
+        &self,
+        answers: &crate::add::Answers,
+        piece: &Piece,
+    ) -> Result<String, String> {
+        let keys: std::collections::BTreeMap<&str, Value> = piece.bench.iter().cloned().collect();
+        let mut parameters = json!({
+            "source": "typed in optobench's Add form",
+            "vendor": answers.get("maker").map_or("own", |m| m.trim()),
+            "import": true,
+        });
+        for key in [
+            "magnification",
+            "na",
+            "tube_lens",
+            "working_distance",
+            "parfocal_distance",
+            "immersion",
+        ] {
+            if let Some(v) = keys.get(key) {
+                parameters[key] = v.clone();
+            }
+        }
+        if let Some(name) = answers.get("library_name").map(|n| n.trim()) {
+            if !name.is_empty() {
+                parameters["part"] = json!(name);
+            }
+        }
+        if let (Some(p), Some(d)) = (
+            parameters.as_object_mut(),
+            self.data_parameter().as_object(),
+        ) {
+            p.extend(d.clone());
+        }
+        match optobench_commands::Registry::standard().run("part-from-objective", &parameters) {
+            Ok(v) => Ok(v["key"].as_str().unwrap_or("?").to_owned()),
+            Err(e) => Err(e.message),
+        }
     }
 
     /// Where imported data is.
@@ -1255,7 +1313,10 @@ impl App {
                     }
                     return;
                 }
-                if matches!(form.kind, Type::LibraryLens | Type::LibraryMirror) {
+                if matches!(
+                    form.kind,
+                    Type::LibraryLens | Type::LibraryMirror | Type::LibraryObjective
+                ) {
                     place |= part_list(ui, &mut form);
                     return;
                 }
@@ -1318,6 +1379,21 @@ impl App {
         if place {
             match self.make(&form) {
                 Ok(piece) => {
+                    if form.kind == Type::Objective
+                        && form.answers.get("store").is_some_and(|s| s == "yes")
+                    {
+                        match self.store_objective(&form.answers, &piece) {
+                            Ok(key) => {
+                                self.notice =
+                                    Some((false, format!("Kept in your library as {key}")));
+                            }
+                            Err(why) => {
+                                form.error = Some(why);
+                                self.add_form = Some(form);
+                                return;
+                            }
+                        }
+                    }
                     self.start_placing(piece);
                     return;
                 }
@@ -2811,6 +2887,15 @@ impl App {
                                 .find(|i| i.id == id)
                                 .and_then(|i| i.lens.clone())
                         });
+                    let objective = scene
+                        .as_ref()
+                        .zip(entry["id"].as_str())
+                        .and_then(|(s, id)| {
+                            s.items
+                                .iter()
+                                .find(|i| i.id == id)
+                                .and_then(|i| i.objective.clone())
+                        });
                     operations.extend(editors::entry(
                         ui,
                         &mut self.drafts,
@@ -2820,6 +2905,7 @@ impl App {
                         &context,
                         origin,
                         lens.as_ref(),
+                        objective.as_ref(),
                     ));
                 });
         }
@@ -2971,6 +3057,7 @@ impl App {
                     &context,
                     origin,
                     None,
+                    None,
                 );
             }
         }
@@ -2993,6 +3080,7 @@ impl App {
                     &context,
                     item.origin,
                     item.lens.as_ref(),
+                    item.objective.as_ref(),
                 );
             }
             None => {
@@ -4107,6 +4195,108 @@ mod exit {
     }
 
     #[test]
+    fn an_objective_by_magnification_is_kept_in_the_library_and_placed_again() {
+        // A 25×/1.10 water objective as its maker gives it (Nikon CFI75 Apo LWD 25XC W: tube
+        // lens 200 mm, working distance 2.043, parfocal distance 75; the user's corpus):
+        // f = 200 / 25 = 8 mm, and the back aperture 2 f NA = 17.6 mm.
+        let dir = scratch("objective-library");
+        let path = dir.join("bench.optobench");
+        let mut h = window(None, &dir);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        h.state_mut().chooser = answer(&path);
+        click(&mut h, "New");
+        click(&mut h, "1 in");
+        click(&mut h, "Table");
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Ideal objective");
+        {
+            let answers = &mut h.state_mut().add_form.as_mut().expect("the form").answers;
+            for (key, value) in [
+                ("magnification", "25"),
+                ("na", "1.1"),
+                ("working_distance", "2.043"),
+                ("immersion", "water"),
+                ("parfocal_distance", "75"),
+                ("store", "yes"),
+            ] {
+                answers.insert(key.into(), value.into());
+            }
+        }
+        click(&mut h, "Place");
+        assert_eq!(
+            h.state().notice,
+            Some((false, "Kept in your library as own/25x-1.10-water".into()))
+        );
+        h.key_press(egui::Key::Enter);
+        h.step();
+        settle(&mut h);
+        let text = std::fs::read_to_string(&path).expect("written");
+        for line in [
+            "magnification = 25",
+            "na = 1.1",
+            "tube_lens = 200",
+            "parfocal_distance = 75",
+            "immersion = \"water\"",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        assert!(!text.contains("focal_length"), "{text}");
+        assert!(
+            dir.join("optobench/library/parts/own/25x-1.10-water.toml")
+                .is_file()
+        );
+        // Placed again from the library, listed with its values.
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Objective from the library");
+        assert!(
+            h.query_by_label("25× / 1.10 water · f 8.00 mm · back aperture Ø17.6 mm")
+                .is_some(),
+            "listed with its values"
+        );
+        click(&mut h, "own/25x-1.10-water");
+        h.key_press(egui::Key::Enter);
+        h.step();
+        settle(&mut h);
+        let text = std::fs::read_to_string(&path).expect("written");
+        assert!(text.contains("library = \"own/25x-1.10-water\""), "{text}");
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // Both give the editor the same focal length, back aperture and pupil.
+        let scene = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.clone())
+            .expect("the scene");
+        let objectives: Vec<&Value> = scene
+            .items
+            .iter()
+            .filter_map(|i| i.objective.as_ref())
+            .collect();
+        assert_eq!(objectives.len(), 2);
+        for o in objectives {
+            assert_eq!(o["focal_length_mm"], json!(8.0));
+            assert!((o["back_aperture_mm"].as_f64().expect("aperture") - 17.6).abs() < 1e-12);
+            assert!((o["pupil_distance_mm"].as_f64().expect("pupil") - 72.957).abs() < 1e-12);
+        }
+        // Parfocal shorter than the working distance is named and places nothing.
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Ideal objective");
+        h.state_mut()
+            .add_form
+            .as_mut()
+            .expect("the form")
+            .answers
+            .insert("working_distance".into(), "50".into());
+        click(&mut h, "Place");
+        assert!(
+            h.query_by_label("Parfocal distance must be longer than the working distance")
+                .is_some(),
+            "named"
+        );
+    }
+
+    #[test]
     fn light_paths_spectra_and_cubes_in_the_window() {
         // A cube with ideal filters sends a flat-spectrum lamp up to a sample with a dye; a
         // camera below. The window chooses the lamp's spectrum, runs the reports, draws the
@@ -4289,6 +4479,16 @@ mod exit {
         }
         click(&mut h, "Microscopy types");
         click(&mut h, "Ideal objective");
+        // As the check was made (0.18.0): f = 180 / 20 = 9 mm, the pupil 47 − 2 = 45 mm
+        // from the front.
+        for (key, value) in [("tube_lens", "180"), ("parfocal_distance", "47")] {
+            h.state_mut()
+                .add_form
+                .as_mut()
+                .expect("the form")
+                .answers
+                .insert(key.into(), value.into());
+        }
         click(&mut h, "Place");
         place(&mut h);
         click(&mut h, "Microscopy types");

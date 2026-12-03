@@ -214,8 +214,9 @@ pub fn style_of(role: &str) -> ([f32; 3], f32, [u8; 4]) {
         "sample" => ([0.42, 0.62, 0.86], 0.22, [90, 140, 200, 160]),
         // A cube's housing, see-through so its optics show.
         "housing" => ([0.60, 0.63, 0.68], 0.15, [90, 96, 108, 200]),
-        // An ideal objective's pupil disc.
-        "objective" => ([0.30, 0.33, 0.40], 1.0, [214, 128, 36, 255]),
+        // An ideal objective's barrel (M22a), see-through so the rays and the back aperture
+        // (an orange ring at the pupil plane) show inside it.
+        "objective" => ([0.30, 0.33, 0.40], 0.45, [214, 128, 36, 255]),
         _ => ([0.60, 0.63, 0.68], 1.0, [36, 40, 48, 200]),
     }
 }

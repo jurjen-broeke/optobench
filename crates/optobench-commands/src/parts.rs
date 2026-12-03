@@ -69,6 +69,29 @@ pub(crate) fn part_json(part: &Part, file: Option<&Path>) -> Value {
         }
         return value;
     }
+    if let Some(objective) = &part.objective {
+        let mut value = json!({
+            "key": part.key(),
+            "part": part.number,
+            "vendor": part.vendor,
+            "type": part.part_type.as_str(),
+            "source": part.source,
+            "magnification": objective.magnification,
+            "na": objective.na,
+            "tube_lens_mm": objective.tube_lens,
+            "focal_length_mm": objective.focal_length(),
+            "back_aperture_mm": 2.0 * objective.focal_length() * objective.na,
+            "working_distance_mm": objective.working_distance,
+            "immersion": immersion_word(objective.immersion.as_ref()),
+        });
+        if let Some(p) = objective.parfocal_distance {
+            value["parfocal_distance_mm"] = json!(p);
+        }
+        if let Some(file) = file {
+            value["file"] = json!(file.to_string_lossy());
+        }
+        return value;
+    }
     if let Some(cube) = &part.cube {
         let mut value = json!({
             "key": part.key(),
@@ -100,6 +123,7 @@ pub(crate) fn part_json(part: &Part, file: Option<&Path>) -> Value {
         "glass": part.glass.iter().map(|g| match g {
             Glass::Named(name) => json!(name),
             Glass::Index(n) => json!(n),
+            Glass::Model { nd, vd } => json!({ "nd": nd, "vd": vd }),
         }).collect::<Vec<_>>(),
         "products": part.products,
     });
@@ -122,6 +146,159 @@ pub(crate) fn part_json(part: &Part, file: Option<&Path>) -> Value {
         value["file"] = json!(file.to_string_lossy());
     }
     value
+}
+
+/// An immersion in a word, for names and lists: `air` without one, a name as written
+/// (lower case), `oil` for a model glass, else the index.
+pub(crate) fn immersion_word(immersion: Option<&Glass>) -> String {
+    match immersion {
+        None => "air".into(),
+        Some(Glass::Named(name)) => name.to_lowercase(),
+        Some(Glass::Model { .. }) => "oil".into(),
+        Some(Glass::Index(n)) if (*n - 1.0).abs() < 1e-9 => "air".into(),
+        Some(Glass::Index(n)) => format!("n{n}"),
+    }
+}
+
+/// An objective's default library name from its magnification, NA and immersion:
+/// `25x-1.10-water` (M22a).
+pub(crate) fn objective_name(spec: &optobench_library::ObjectiveSpec) -> String {
+    let magnification = format!("{:.2}", spec.magnification);
+    let magnification = magnification.trim_end_matches('0').trim_end_matches('.');
+    format!(
+        "{magnification}x-{:.2}-{}",
+        spec.na,
+        immersion_word(spec.immersion.as_ref())
+    )
+}
+
+/// A medium given to a command: a name, an index or `{ "nd": …, "vd": … }`.
+fn glass_parameter(value: &Value, key: &str) -> Result<Glass, CommandError> {
+    let invalid = || {
+        CommandError::new(
+            ErrorCode::InvalidParameters,
+            format!("`{key}` is a material's name, an index or {{ \"nd\": …, \"vd\": … }}"),
+        )
+    };
+    match value {
+        Value::String(name) => Ok(Glass::Named(name.clone())),
+        Value::Number(n) => n.as_f64().map(Glass::Index).ok_or_else(invalid),
+        Value::Object(o) => match (
+            o.get("nd").and_then(Value::as_f64),
+            o.get("vd").and_then(Value::as_f64),
+        ) {
+            (Some(nd), Some(vd)) if o.len() == 2 => Ok(Glass::Model { nd, vd }),
+            _ => Err(invalid()),
+        },
+        _ => Err(invalid()),
+    }
+}
+
+/// `part-from-objective`: an objective's part file from its values (M22a), stored in the
+/// parts library when `import` is true. Parameters `magnification`, `na`, `tube_lens` (mm),
+/// `working_distance` (mm) and `source` (where the values come from); optionally
+/// `immersion`, `cover_glass` (`{ "thickness": …, "material": … }`), `sample_medium`,
+/// `parfocal_distance`, `pupil_distance`, `diameter`, `front_diameter` (mm), `vendor`
+/// (default `own`), `part` (default from the magnification, NA and immersion,
+/// `25x-1.10-water`), `import`, `replace` and `data_directory`.
+pub(crate) fn part_from_objective(parameters: &Parameters) -> Result<Value, CommandError> {
+    check_keys(
+        parameters,
+        &[
+            "magnification",
+            "na",
+            "tube_lens",
+            "working_distance",
+            "immersion",
+            "cover_glass",
+            "sample_medium",
+            "parfocal_distance",
+            "pupil_distance",
+            "diameter",
+            "front_diameter",
+            "vendor",
+            "part",
+            "source",
+            "import",
+            "replace",
+            "data_directory",
+        ],
+    )?;
+    let invalid = |m: String| CommandError::new(ErrorCode::InvalidParameters, m);
+    let number = |key: &str| -> Result<Option<f64>, CommandError> {
+        parameters
+            .get(key)
+            .map(|v| {
+                v.as_f64()
+                    .filter(|x| *x > 0.0 && x.is_finite())
+                    .ok_or_else(|| invalid(format!("`{key}` must be a positive number")))
+            })
+            .transpose()
+    };
+    let needed = |key: &str| -> Result<f64, CommandError> {
+        number(key)?.ok_or_else(|| invalid(format!("missing parameter `{key}`")))
+    };
+    let cover_glass = match parameters.get("cover_glass") {
+        None => None,
+        Some(v) => {
+            let thickness = v["thickness"]
+                .as_f64()
+                .filter(|t| *t > 0.0)
+                .ok_or_else(|| {
+                    invalid("`cover_glass` is { \"thickness\": …, \"material\": … }".into())
+                })?;
+            Some((thickness, glass_parameter(&v["material"], "cover_glass")?))
+        }
+    };
+    let spec = optobench_library::ObjectiveSpec {
+        magnification: needed("magnification")?,
+        na: needed("na")?,
+        tube_lens: needed("tube_lens")?,
+        working_distance: needed("working_distance")?,
+        immersion: parameters
+            .get("immersion")
+            .map(|v| glass_parameter(v, "immersion"))
+            .transpose()?,
+        cover_glass,
+        sample_medium: parameters
+            .get("sample_medium")
+            .map(|v| glass_parameter(v, "sample_medium"))
+            .transpose()?,
+        parfocal_distance: number("parfocal_distance")?,
+        pupil_distance: number("pupil_distance")?,
+        diameter: number("diameter")?,
+        front_diameter: number("front_diameter")?,
+    };
+    let name = match parameters.get("part") {
+        None => objective_name(&spec),
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| invalid("`part` is text".into()))?
+            .to_owned(),
+    };
+    let vendor = match parameters.get("vendor") {
+        None => "own",
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| invalid("`vendor` is text".into()))?,
+    };
+    let part_file =
+        library::objective_part_text(vendor, &name, required(parameters, "source")?, &spec)
+            .map_err(invalid)?;
+    let mut result = json!({
+        "part_file": part_file,
+        "key": format!("{}/{name}", vendor.to_lowercase()),
+        "focal_length_mm": spec.focal_length(),
+        "back_aperture_mm": 2.0 * spec.focal_length() * spec.na,
+    });
+    if flag(parameters, "import")? {
+        let root = data_directory(parameters)?;
+        let (part, file) = library::import_text(&root, &part_file, flag(parameters, "replace")?)
+            .map_err(|e| CommandError::new(ErrorCode::Failed, e))?;
+        result["stored"] = json!(true);
+        result["part"] = part_json(&part, Some(&file));
+    }
+    Ok(result)
 }
 
 /// Library elements of a traced sidecar, with their geometry check.
