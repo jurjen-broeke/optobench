@@ -112,6 +112,29 @@ fn without_filters_the_response_is_the_cone_the_objective_takes_in() {
 }
 
 #[test]
+fn a_sample_placed_face_down_sends_its_light_to_the_objective_below_it() {
+    // The same 20 µm of index 1.33, turned over: its axis away from the objective and its
+    // first face on the far side. The emission is collected towards the objective all the
+    // same, so the response is the cone again (it was zero: launched away from it).
+    let scratch = Scratch::new("face-down");
+    let text = microscope("", "", "").replace(
+        "height = 196.99\naxis = [0, 0, 1]",
+        "height = 197.01\naxis = [0, 0, -1]",
+    );
+    assert!(text.contains("axis = [0, 0, -1]\nabove"), "turned over");
+    let graph = scratch
+        .graph(&text, json!({ "range_nm": [400, 700] }))
+        .expect("graph");
+    for (w, percent) in series(&graph, "arriving") {
+        assert!(
+            (percent / 100.0 - cone()).abs() < 1e-9,
+            "{w}: {percent} % against {}",
+            100.0 * cone()
+        );
+    }
+}
+
+#[test]
 fn a_bandpass_keeps_its_band_and_a_gaussian_dye_shows_its_share() {
     let scratch = Scratch::new("band");
     // An ideal bandpass from 500 to 550 nm (T 1, OD 12 outside), across the beam.

@@ -12,7 +12,8 @@
 //!
 //! **Emission.** Each place emits quantum yield times its excitations, equally in every
 //! direction. Only the cone an ideal objective takes in is launched (sin θ ≤ NA / n in the
-//! layer, towards its first face; without an objective the half-sphere), which holds
+//! layer, towards its first face, or its last when the objective is on that side; without an
+//! objective the half-sphere), which holds
 //! (1 − cos θ) / 2 of it. The emission spectrum is taken as relative photons per nm; the
 //! traced power is that over the wavelength. It is carried along the rays (M21c), so every
 //! filter acts on every wavelength. Reabsorption and light scattered on the way are not
@@ -313,6 +314,27 @@ pub(crate) fn objective_na(built: &Built) -> Option<f64> {
         .reduce(f64::max)
 }
 
+/// The way out of a sample the light emitted at `point` is collected in: towards its first
+/// face (−`z`, the sample's local −z), unless the nearest objective's front is on the other
+/// side, as for a sample placed face down over it; then +`z`.
+pub(crate) fn towards_objective(built: &Built, point: Vec3, z: Vec3) -> Vec3 {
+    let front = built
+        .system
+        .faces
+        .iter()
+        .filter(|f| matches!(f.role, Role::ObjectiveFront { .. }))
+        .map(|f| f.placement.apply_point(Vec3::ZERO))
+        .min_by(|a, b| {
+            (*a - point)
+                .length_squared()
+                .total_cmp(&(*b - point).length_squared())
+        });
+    match front {
+        Some(c) if (c - point).dot(z) > 0.0 => z,
+        _ => -z,
+    }
+}
+
 /// The fluorescence of fluorophore `dye` (index into the scene's) excited by `source`.
 pub fn fluorescence(
     scene: &Scene,
@@ -436,6 +458,7 @@ pub fn fluorescence(
             let sine = na.map_or(1.0, |na| (na / n).min(1.0));
             let cap = 1.0 - (1.0 - sine * sine).max(0.0).sqrt();
             for place in &layer.places {
+                let out = towards_objective(&built, place.point, z);
                 let watts = place.rate * fluorophore.quantum_yield / per_watt * share;
                 for (u, v, part) in disk_samples(settings.rings) {
                     // Equal areas of the disc are equal solid angles of the cap.
@@ -447,7 +470,7 @@ pub fn fluorescence(
                     } else {
                         (1.0, 0.0)
                     };
-                    let direction = x * (sin * cu) + y * (sin * su) - z * cos;
+                    let direction = x * (sin * cu) + y * (sin * su) + out * cos;
                     if let Some(ray) = Ray::new(
                         place.point,
                         direction,

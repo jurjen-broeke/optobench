@@ -3,7 +3,7 @@
 //!
 //! The point emits a spectrum flat in photons over a range, equally in every direction, as
 //! `fluorescence` launches a dye's light: only the cone an ideal objective takes in
-//! (sin θ ≤ NA / n in the layer, towards its first face; without an objective the
+//! (sin θ ≤ NA / n in the layer, towards the objective's side; without an objective the
 //! half-sphere), which holds (1 − cos θ) / 2 of it. The light is carried along the rays in
 //! bands (M21c), so every filter and beamsplitter on the way acts on every wavelength. At
 //! each of the bands' nodes the share is what arrives per nm over what was emitted per nm,
@@ -17,7 +17,7 @@ use optobench_scene::{ElementKind, Scene, Source, SourceKind, disk_samples};
 use optobench_trace::Ray;
 use optobench_trace::nonsequential::{End, Launch};
 
-use crate::fluorescence::{layer_medium, objective_na, prepared};
+use crate::fluorescence::{layer_medium, objective_na, prepared, towards_objective};
 
 /// Where the light is emitted and over what.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +175,7 @@ pub fn response(
         layer_medium(&built, element, layer).ok_or("a layer the trace knows nothing of")?;
     let na = objective_na(&built);
     let [x, y, z] = alone.elements[element].frame.axes();
+    let out = towards_objective(&built, point, z);
     let cap_at = |wavelength: f64| -> Result<f64, String> {
         let n = built.system.media[medium]
             .material()
@@ -199,7 +200,7 @@ pub fn response(
             } else {
                 (1.0, 0.0)
             };
-            let direction = x * (sin * cu) + y * (sin * su) - z * cos;
+            let direction = x * (sin * cu) + y * (sin * su) + out * cos;
             if let Some(ray) = Ray::new(point, direction, wavelength, watts * part * cap / 2.0) {
                 launches.push(Launch {
                     ray,

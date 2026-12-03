@@ -1040,6 +1040,12 @@ impl App {
         if let Some(request) = imports.first() {
             self.start_dye_import(request);
         }
+        let (curves, operations): (Vec<Value>, Vec<Value>) = operations
+            .into_iter()
+            .partition(|o| o["op"] == "import-curve");
+        if let Some(request) = curves.first() {
+            self.import_curve_for(request);
+        }
         let (searches, operations): (Vec<Value>, Vec<Value>) =
             operations.into_iter().partition(|o| o["op"] == "clearance");
         if let Some(doc) = &mut self.doc {
@@ -1406,6 +1412,7 @@ impl App {
             return;
         };
         let (mut open, mut place, mut import) = (true, false, false);
+        let mut import_response = false;
         let mut set_chosen: Option<String> = None;
         egui::Window::new(form.kind.name())
             .collapsible(false)
@@ -1437,7 +1444,7 @@ impl App {
                     if form.responses.is_empty() {
                         ui.label(
                             RichText::new(
-                                "No response imported yet: run import-curve with kind \"detector\"",
+                                "No response imported yet: import the camera's quantum efficiency (a table of wavelength and QE)",
                             )
                             .color(DARK.text_dim),
                         );
@@ -1447,6 +1454,16 @@ impl App {
                             form.filling = Filling::Curve(name);
                             place = true;
                         }
+                    }
+                    ui.separator();
+                    if ui
+                        .button("Import a response…")
+                        .on_hover_text(
+                            "A table of wavelength and quantum efficiency (.csv, .txt, .tsv, .xlsx), kept in your parts library",
+                        )
+                        .clicked()
+                    {
+                        import_response = true;
                     }
                     return;
                 }
@@ -1511,6 +1528,27 @@ impl App {
             if let Some(path) = (self.chooser)(Choice::Import { folder }) {
                 self.dropped(path);
                 form.filters = self.filters();
+            }
+        }
+        if import_response {
+            let folder = self.folder();
+            if let Some(path) = (self.chooser)(Choice::Import { folder }) {
+                let shown = path.to_string_lossy().into_owned();
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if let Some(out) = self.quick(
+                    "import-curve",
+                    json!({ "path": shown, "kind": "detector", "source": file }),
+                ) {
+                    let name = out["curve"]["name"].as_str().unwrap_or_default().to_owned();
+                    self.notice = Some(match out["curve"]["warnings"][0].as_str() {
+                        Some(warning) => (true, format!("{name}: {warning}")),
+                        None => (false, format!("Response {name} imported")),
+                    });
+                }
+                form.responses = self.responses();
             }
         }
         if place {
@@ -2018,6 +2056,45 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// Asks for a curve table, imports it as `request`'s kind (a detector's response, a
+    /// source's spectrum) and makes `request`'s edits with it.
+    fn import_curve_for(&mut self, request: &Value) {
+        let folder = self.folder();
+        let Some(path) = (self.chooser)(Choice::Import { folder }) else {
+            return;
+        };
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let kind = request["kind"].as_str().unwrap_or("filter");
+        let Some(out) = self.quick(
+            "import-curve",
+            json!({ "path": path.to_string_lossy(), "kind": kind, "source": file }),
+        ) else {
+            return;
+        };
+        let name = out["curve"]["name"].as_str().unwrap_or_default().to_owned();
+        self.library_mounts = None;
+        self.notice = Some(match out["curve"]["warnings"][0].as_str() {
+            Some(warning) => (true, format!("{name}: {warning}")),
+            None => (false, format!("{name} imported from {file}")),
+        });
+        let then: Vec<Value> = request["then"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .map(|mut o| {
+                if o["value"] == editors::IMPORTED {
+                    o["value"] = json!({ "curve": name });
+                }
+                o
+            })
+            .collect();
+        self.apply(then);
     }
 
     /// Asks for a dye file and starts its import into `request`'s sample (M22c).
@@ -4401,6 +4478,19 @@ impl eframe::App for App {
                     self.end_move();
                 }
                 Request::MoveCancel => self.end_move(),
+                Request::Mirror(axis) => {
+                    let operations = self
+                        .doc
+                        .as_ref()
+                        .and_then(|d| d.scene.as_ref())
+                        .and_then(|s| {
+                            let pitch = s.design["table"]["pitch"].as_f64()?;
+                            let m = movable(s, self.selected, self.focus.as_ref())?;
+                            Some(editors::mirrored_group(&m.members, pitch, m.anchor, axis))
+                        })
+                        .unwrap_or_default();
+                    self.apply(operations);
+                }
                 Request::Place(hole) => {
                     if let Some(piece) = self.placing.take() {
                         if let Some(op) = self
@@ -5278,6 +5368,358 @@ mod exit {
     }
 
     #[test]
+    fn the_m22_exit_objectives_sources_and_the_signal_in_the_window() {
+        // M22's exit check, in the window alone. A 25×/1.10 water objective as its maker's
+        // drawing gives it (Nikon CFI75 Apo LWD 25XC W, the user's corpus: tube lens 200,
+        // working distance 2.043, parfocal 75) is added by magnification and NA, kept in the
+        // library and placed again from it: f = 200 / 25 = 8 mm, the back aperture
+        // 2 f NA = 17.6 mm, the pupil 75 − 2.043 = 72.957 mm from the front. A lamp into a
+        // cube sends light up through it; a second lamp is turned off, the first hidden. A
+        // made-up test dye in the sample; its light goes down through the cube to a camera.
+        // The reference values are the made-up curves folded by hand.
+        let dir = scratch("m22-exit");
+        let path = dir.join("bench.optobench");
+        let import = |name: &str, kind: &str, column: &str, rows: &str| {
+            let file = dir.join(format!("{name}.csv"));
+            std::fs::write(&file, format!("Wavelength (nm),{column}\n{rows}")).expect("written");
+            optobench_commands::Registry::standard()
+                .run(
+                    "import-curve",
+                    &json!({ "path": file.to_string_lossy(), "name": name, "source": "made up",
+                             "kind": kind, "data_directory": dir.to_string_lossy() }),
+                )
+                .expect("imported");
+        };
+        let t = "Transmission (0 to 1)";
+        import(
+            "ex1",
+            "filter",
+            t,
+            "380,1e-6\n454,1e-6\n455,0.9\n485,0.9\n486,1e-6\n700,1e-6\n",
+        );
+        import(
+            "bs1",
+            "filter",
+            t,
+            "380,0.05\n495,0.05\n505,0.95\n700,0.95\n",
+        );
+        import(
+            "em1",
+            "filter",
+            t,
+            "380,1e-6\n515,1e-6\n516,0.8\n562,0.8\n563,1e-6\n700,1e-6\n",
+        );
+        import("img", "source", "Power", "459,0\n460,1\n480,1\n481,0\n");
+        // A camera whose efficiency rises linearly: 0.4 + 0.001 (λ − 380 nm).
+        import("qe", "detector", "Value", "380,0.4\n700,0.72\n");
+
+        let mut h = window(None, &dir);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        h.state_mut().chooser = answer(&path);
+        click(&mut h, "New");
+        click(&mut h, "Table");
+        let written = || std::fs::read_to_string(&path).expect("written");
+        let place = |h: &mut Harness<'static, App>| {
+            h.key_press(egui::Key::Enter);
+            h.step();
+            settle(h);
+        };
+        click(&mut h, "Source types");
+        click(&mut h, "Collimated beam");
+        click(&mut h, "Place");
+        place(&mut h);
+        click(&mut h, "Source");
+        click(&mut h, "Place");
+        place(&mut h);
+        click(&mut h, "Filters types");
+        click(&mut h, "Filter cube");
+        click(&mut h, "Place");
+        place(&mut h);
+        // The objective by magnification and NA, kept in the library ...
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Ideal objective");
+        for (key, value) in [
+            ("magnification", "25"),
+            ("na", "1.1"),
+            ("working_distance", "2.043"),
+            ("immersion", "water"),
+            ("parfocal_distance", "75"),
+            ("store", "yes"),
+        ] {
+            h.state_mut()
+                .add_form
+                .as_mut()
+                .expect("the form")
+                .answers
+                .insert(key.into(), value.into());
+        }
+        click(&mut h, "Place");
+        place(&mut h);
+        assert!(
+            dir.join("optobench/library/parts/own/25x-1.10-water.toml")
+                .is_file(),
+            "kept in the library"
+        );
+        // ... and placed again from it; the first one taken out, as its Remove does.
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Objective from the library");
+        click(&mut h, "own/25x-1.10-water");
+        place(&mut h);
+        h.state_mut().apply(vec![
+            json!({ "op": "remove", "table": "element", "id": "OBJ1" }),
+        ]);
+        settle(&mut h);
+        click(&mut h, "Microscopy types");
+        click(&mut h, "Sample");
+        place(&mut h);
+        click(&mut h, "Detector types");
+        click(&mut h, "Camera");
+        click(&mut h, "qe");
+        place(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        assert!(
+            written().contains("library = \"own/25x-1.10-water\""),
+            "{}",
+            written()
+        );
+        assert!(!written().contains("id = \"OBJ1\""), "{}", written());
+
+        // Places, light and curves, as Properties change them. The design focus is at
+        // 200 + 72.957 + 2.043 = 275; the sample, of constant index 1.33 for now, starts
+        // 1 µm before it, so the response's point (1 µm in) is there.
+        let set = |table: &str, id: &str, key: &str, value: Value| json!({ "op": "set", "table": table, "id": id, "key": key, "value": value });
+        let mut ops = vec![
+            set("source", "S1", "spectrum_table", json!({ "curve": "img" })),
+            json!({ "op": "unset", "table": "source", "id": "S1", "key": "wavelength_um" }),
+            set("source", "S1", "power_w", json!(0.001)),
+            set("source", "S1", "diameter", json!(2.0)),
+            set("source", "S1", "hole", json!([0, 0])),
+            set("source", "S1", "height", json!(75.0)),
+            set("source", "S1", "axis", json!([1, 0, 0])),
+            set("source", "S2", "hole", json!([16, 0])),
+            set("source", "S2", "height", json!(130.0)),
+            set("source", "S2", "axis", json!([-1, 0, 0])),
+            set("cube", "C1", "hole", json!([8, 0])),
+            set("cube", "C1", "height", json!(75.0)),
+            set("cube", "C1", "excitation_port", json!([-1, 0, 0])),
+            set("cube", "C1", "exciter", json!({ "curve": "ex1" })),
+            set("cube", "C1", "beamsplitter", json!({ "curve": "bs1" })),
+            set("cube", "C1", "emitter", json!({ "curve": "em1" })),
+        ];
+        for (table, id, height, axis) in [
+            ("element", "OBJ2", 200.0, [0, 0, 1]),
+            ("element", "SA1", 274.999, [0, 0, 1]),
+            ("detector", "D1", 25.0, [0, 0, -1]),
+        ] {
+            ops.extend([
+                set(table, id, "hole", json!([8, 0])),
+                set(table, id, "height", json!(height)),
+                set(table, id, "axis", json!(axis)),
+            ]);
+        }
+        ops.extend([
+            set("element", "SA1", "above", json!(1.33)),
+            set("element", "SA1", "below", json!(1.33)),
+            set("element", "SA1", "layers", json!([{ "thickness": 0.02, "material": 1.33 }])),
+            set(
+                "element",
+                "SA1",
+                "dof",
+                json!([{ "name": "SA1_z", "kind": "slide", "axis": [0, 0, 1], "range": [-0.5, 0.5] }]),
+            ),
+            set("detector", "D1", "size", json!([30, 30])),
+        ]);
+        h.state_mut().apply(ops);
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+
+        // The objective from the library: its values, and its barrel with the back aperture
+        // as a ring of 8.8 mm in the pupil plane.
+        let scene = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.clone())
+            .expect("scene");
+        let objective = scene.items.iter().find(|i| i.id == "OBJ2").expect("OBJ2");
+        let values = objective.objective.as_ref().expect("its values");
+        assert_eq!(values["focal_length_mm"], json!(8.0));
+        assert!((values["back_aperture_mm"].as_f64().expect("aperture") - 17.6).abs() < 1e-12);
+        assert!((values["pupil_distance_mm"].as_f64().expect("pupil") - 72.957).abs() < 1e-12);
+        let (origin, axis) = (
+            objective.origin.expect("origin"),
+            objective.axis.expect("axis"),
+        );
+        let ring = objective.lines.iter().any(|line| {
+            line.len() > 10
+                && line.iter().all(|p| {
+                    let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+                    let along = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                    let across = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - along * along).sqrt();
+                    along.abs() < 1e-6 && (across - 8.8).abs() < 1e-4
+                })
+        });
+        assert!(ring, "the back aperture is drawn");
+
+        // Two sources: S1 hidden (the view only), S2 turned off (saved).
+        h.state_mut().view.hidden_sources.insert("S1".into());
+        let switches: Vec<_> = h.query_all_by_label("on").collect();
+        assert_eq!(switches.len(), 2);
+        switches[1].click();
+        h.step();
+        settle(&mut h);
+        assert!(written().contains("enabled = false"), "{}", written());
+        click(&mut h, "Trace");
+        let traced: std::collections::BTreeSet<String> = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.trace.as_ref())
+            .map(|t| t.rays.iter().map(|r| r.source.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            traced,
+            ["S1".to_owned()].into_iter().collect(),
+            "S1 traced, S2 not"
+        );
+        assert!(
+            h.state().view.hidden_sources.contains("S1"),
+            "S1 hidden in the view"
+        );
+        assert!(h.query_by_label("S2  ·  off").is_some());
+        assert!(
+            h.state().doc.as_ref().is_some_and(|d| d
+                .messages
+                .iter()
+                .any(|m| m.text.contains("source `S2` is turned off"))),
+            "said"
+        );
+
+        // A made-up test dye, from the sample's Properties.
+        h.state_mut().focus = Some(("element".into(), "SA1".into()));
+        h.step();
+        reach_and_click(&mut h, "Add a test dye");
+        reach_and_click(&mut h, "Add the test dye");
+        assert!(written().contains("gaussian = "), "{}", written());
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+
+        // Its response on the camera, against the curves folded by hand: the cone of NA 1.10
+        // in index 1.33, through bs1 and em1 (flat between their edges) and counted by the
+        // camera's linear efficiency; between edges the interpolation is exact.
+        if let Some(doc) = h.state_mut().doc.as_mut() {
+            doc.draw_graphs(&["response".to_owned()]);
+        }
+        settle(&mut h);
+        let graph = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| {
+                d.graphs
+                    .iter()
+                    .find(|g| g.kind == "response")
+                    .map(|g| g.graph.clone())
+            })
+            .expect("the response");
+        let optobench_analysis::graph::Plot::Series(series) = &graph.plot else {
+            panic!("series");
+        };
+        let counted = series
+            .iter()
+            .find(|s| s.label == "counted")
+            .expect("counted");
+        let sine = 1.1f64 / 1.33;
+        let cone = (1.0 - (1.0 - sine * sine).sqrt()) / 2.0;
+        let mut checked = 0;
+        for &(x, percent) in &counted.points {
+            let nm = x * 1e6;
+            let qe = 0.4 + 0.001 * (nm - 380.0);
+            let expected = if (516.0..=562.0).contains(&nm) {
+                cone * 0.95 * 0.8 * qe
+            } else if (400.0..=494.0).contains(&nm) {
+                cone * 0.05 * 1e-6 * qe
+            } else {
+                continue;
+            };
+            let share = percent / 100.0;
+            assert!(
+                (share / expected - 1.0).abs() < 1e-9,
+                "{nm} nm: {share} against {expected}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 100, "{checked} nodes");
+
+        // A signal merit is the fluorescence the camera counts.
+        reach_and_click(&mut h, "Add a term");
+        click(&mut h, "signal");
+        h.state_mut().run("fluorescence");
+        settle(&mut h);
+        let (command, f) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "fluorescence");
+        let signal = f["detectors"][0]["fluorophores"][0]["signal_per_s"]
+            .as_f64()
+            .expect("a signal");
+        assert!(signal > 0.0);
+        h.state_mut().run("optimize");
+        settle(&mut h);
+        let (command, o) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "optimize", "{:?}", errors(&h));
+        let start = o["merit"][0]["start_value"].as_f64().expect("its value");
+        assert!(
+            (start / signal - 1.0).abs() < 1e-12,
+            "{start} against {signal}"
+        );
+
+        // Irradiance brings the sample to the design focus. The sample in water now, as the
+        // objective is designed for; the plane 0.05 mm into it is at the focus (275) with
+        // the first face at 274.95; it starts 0.1 mm too far.
+        h.state_mut().apply(vec![
+            json!({ "op": "remove", "table": "merit", "index": 0 }),
+            set("element", "SA1", "above", json!("water")),
+            set("element", "SA1", "below", json!("water")),
+            set(
+                "element",
+                "SA1",
+                "layers",
+                json!([{ "thickness": 0.2, "material": "water" }]),
+            ),
+            set("element", "SA1", "height", json!(275.05)),
+        ]);
+        settle(&mut h);
+        reach_and_click(&mut h, "Add a term");
+        click(&mut h, "irradiance");
+        h.state_mut().apply(vec![
+            json!({ "op": "set", "table": "merit", "index": 0, "key": "depth_mm", "value": 0.05 }),
+        ]);
+        settle(&mut h);
+        assert!(written().contains("depth_mm = 0.05"), "{}", written());
+        h.state_mut().run("optimize");
+        settle(&mut h);
+        let (command, o) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        assert_eq!(command, "optimize", "{:?}", errors(&h));
+        let moved = o["dofs"][0]["suggested"].as_f64().expect("a move");
+        assert!((moved - (-0.1)).abs() < 1e-3, "moved by {moved}: {o}");
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
     fn the_m21_exit_layout_is_built_in_the_window_and_folds_as_by_hand() {
         // M21's exit check. Two cubes on one axis: C1 sends an imaging lamp (flat 460–480
         // nm) up and passes the dyes' light down to a camera; C2 above it sends a
@@ -5703,6 +6145,103 @@ mod exit {
     }
 
     #[test]
+    fn a_cameras_response_and_a_sources_spectrum_are_imported_where_they_are_chosen() {
+        // Nothing is imported beforehand: the camera's dialog, a screen's Properties and a
+        // source's Properties each import their own curve from a file.
+        let dir = scratch("import-where-chosen");
+        let path = dir.join("bench.optobench");
+        let table = |name: &str, header: &str, rows: &str| {
+            let file = dir.join(format!("{name}.csv"));
+            std::fs::write(&file, format!("Wavelength (nm),{header}\n{rows}")).expect("written");
+            file
+        };
+        let sensor = table("sensor", "QE (%)", "400,40\n500,70\n600,75\n700,60\n");
+        let other = table("other", "QE (%)", "400,50\n700,50\n");
+        let lamp = table("lamp", "Power", "450,1\n500,1\n");
+        let mut h = window(None, &dir);
+        click(&mut h, "Workspace");
+        click(&mut h, "Layout");
+        h.state_mut().chooser = answer(&path);
+        click(&mut h, "New");
+        click(&mut h, "Table");
+        let written = || std::fs::read_to_string(&path).expect("written");
+        let place = |h: &mut Harness<'static, App>| {
+            h.key_press(egui::Key::Enter);
+            h.step();
+            settle(h);
+        };
+        click(&mut h, "Source types");
+        click(&mut h, "Gaussian beam");
+        click(&mut h, "Place");
+        place(&mut h);
+        // A camera: no response yet, so it is imported from the dialog, as a detector's.
+        click(&mut h, "Detector types");
+        click(&mut h, "Camera");
+        assert!(h.query_by_label("sensor").is_none());
+        h.state_mut().chooser = answer(&sensor);
+        click(&mut h, "Import a response…");
+        let curves = optobench_commands::Registry::standard()
+            .run(
+                "curves",
+                &json!({ "data_directory": dir.to_string_lossy() }),
+            )
+            .expect("curves");
+        assert_eq!(curves["curves"][0]["name"], "sensor");
+        assert_eq!(curves["curves"][0]["kind"], "detector");
+        click(&mut h, "sensor");
+        place(&mut h);
+        assert!(
+            written().contains("quantum_efficiency = { curve = \"sensor\" }"),
+            "{}",
+            written()
+        );
+        // A screen, given a response afterwards from its Properties.
+        click(&mut h, "Detector types");
+        click(&mut h, "Screen");
+        place(&mut h);
+        assert_eq!(written().matches("quantum_efficiency").count(), 1);
+        h.state_mut().focus = Some(("detector".into(), "D2".into()));
+        h.step();
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| {
+                c.value()
+                    .is_some_and(|v| v.contains("none: the light arriving"))
+            })
+            .expect("the response's list")
+            .click();
+        h.step();
+        h.step();
+        h.state_mut().chooser = answer(&other);
+        click(&mut h, "Import a response…");
+        settle(&mut h);
+        assert!(
+            written().contains("quantum_efficiency = { curve = \"other\" }"),
+            "{}",
+            written()
+        );
+        // A source's spectrum the same way.
+        h.state_mut().focus = Some(("source".into(), "S1".into()));
+        h.step();
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| c.value().is_some_and(|v| v.contains("one wavelength")))
+            .expect("the light's list")
+            .click();
+        h.step();
+        h.step();
+        h.state_mut().chooser = answer(&lamp);
+        click(&mut h, "Import a spectrum…");
+        settle(&mut h);
+        assert!(
+            written().contains("spectrum_table = { curve = \"lamp\" }"),
+            "{}",
+            written()
+        );
+        assert!(!written().contains("wavelength_um"), "{}", written());
+        let errors = errors(&h);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
     fn a_category_holds_its_types_and_remembers_the_last() {
         let dir = scratch("categories");
         let path = dir.join("bench.optobench");
@@ -5914,6 +6453,69 @@ mod exit {
             text.contains(&format!(
                 "surfaces = [{{ radius = \"inf\" }}, {{ radius = {flipped} }}]"
             )),
+            "{text}"
+        );
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
+    fn an_item_and_a_group_are_mirrored_in_the_axis_chosen() {
+        // A fold mirror alone, mirrored in Y: it stays on its hole, its axis' y reversed. A
+        // pair of lenses in a group, mirrored in X from L1: L2 goes to the other side of L1,
+        // both turned round.
+        let dir = scratch("mirror");
+        let path = dir.join("mirrored.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n\n[table]\npitch = 25.0\n\n\
+             [[source]]\nid = \"laser\"\nkind = \"collimated\"\nwavelength_um = 0.633\npower_w = 0.001\ndiameter = 1.0\nhole = [0, 0]\nheight = 75.0\naxis = [1, 0, 0]\n\n\
+             [[element]]\nid = \"L1\"\nkind = \"ideal_lens\"\nfocal_length = 50\ndiameter = 10\nhole = [2, 0]\nheight = 75.0\naxis = [1, 0, 0]\ngroup = \"pair\"\n\n\
+             [[element]]\nid = \"L2\"\nkind = \"ideal_lens\"\nfocal_length = 50\ndiameter = 10\nhole = [4, 1]\nheight = 80.0\naxis = [1, 0, 0]\ngroup = \"pair\"\n\n\
+             [[element]]\nid = \"FM\"\nkind = \"mirror\"\ndiameter = 25.4\nclear_aperture = 22.9\nhole = [6, 0]\nheight = 75.0\naxis = [-1, 1, 0]\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        let written = || std::fs::read_to_string(&path).expect("read");
+        // The axis in the Move panel, at the view's top left (Properties has X, Y, Z too).
+        let axis = |h: &mut Harness<'static, App>, name: &str| {
+            let view = h.state().view.rect.expect("drawn");
+            let panel = egui::Rect::from_min_size(view.min, egui::vec2(300.0, 200.0));
+            h.query_all_by_label(name)
+                .find(|n| panel.contains(n.rect().center()))
+                .expect("the panel's axis")
+                .click();
+            h.step();
+            h.step();
+        };
+        click(&mut h, "Move");
+        click(&mut h, "FM  ·  mirror");
+        h.step();
+        axis(&mut h, "Y");
+        click(&mut h, "Mirror in Y");
+        settle(&mut h);
+        let text = written();
+        assert!(
+            text.contains("hole = [6, 0]\nheight = 75.0\naxis = [-1, -1, 0]"),
+            "{text}"
+        );
+        click(&mut h, "pair  ·  L1, L2");
+        h.step();
+        axis(&mut h, "X");
+        click(&mut h, "Mirror in X");
+        settle(&mut h);
+        let text = written();
+        assert!(
+            text.contains("hole = [2, 0]\nheight = 75.0\naxis = [-1, 0, 0]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("hole = [0, 1]\nheight = 80.0\naxis = [-1, 0, 0]"),
+            "{text}"
+        );
+        // The source was not in it.
+        assert!(
+            text.contains("hole = [0, 0]\nheight = 75.0\naxis = [1, 0, 0]"),
             "{text}"
         );
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));

@@ -698,6 +698,20 @@ fn spectrum_field(
                         chosen = Some(Some(name.to_owned()));
                     }
                 }
+                ui.separator();
+                if ui
+                    .selectable_label(false, "Import a spectrum…")
+                    .on_hover_text("A table of wavelength and power, kept in your parts library")
+                    .clicked()
+                {
+                    let then: Vec<Value> = ["wavelength_um", "line_width_nm", "spectrum", "pulse"]
+                        .into_iter()
+                        .filter(|key| !entry[*key].is_null())
+                        .map(|key| op("unset", key, None))
+                        .chain([op("set", "spectrum_table", Some(json!(IMPORTED)))])
+                        .collect();
+                    operations.push(json!({ "op": "import-curve", "kind": "source", "then": then }));
+                }
             });
     });
     match chosen {
@@ -1244,6 +1258,11 @@ pub fn entry(
         operations.extend(spectrum_field(ui, drafts, &base, &target, entry, context));
         operations.extend(ray_colour_field(ui, &base, &target, entry));
     }
+    let stops =
+        !(entry["passive"].as_bool() == Some(true) || entry["returning"].as_bool() == Some(true));
+    if table == "detector" && entry["id"].is_string() && stops {
+        operations.extend(response_field(ui, &base, &target, entry, context));
+    }
     if table == "cube" {
         operations.extend(cube_optics(ui, &base, &target, entry, context));
     }
@@ -1282,6 +1301,7 @@ pub fn entry(
                     ]
                     .contains(&key.as_str()),
                     "cube" => ["exciter", "beamsplitter", "emitter"].contains(&key.as_str()),
+                    "detector" => stops && key == "quantum_efficiency",
                     "light_path" => ["sources", "detectors"].contains(&key.as_str()),
                     _ => false,
                 };
@@ -1647,6 +1667,75 @@ const TEST_DYE: &[(&str, &str, &str, f64)] = &[
     ),
     ("micromolar", "concentration", "µM", 1.0),
 ];
+
+/// In an `import-curve` request's edits, the value the window replaces with the imported
+/// curve, `{ curve = "<its name>" }`.
+pub const IMPORTED: &str = "<imported curve>";
+
+/// A detector's response (`quantum_efficiency`): none, so it measures the light arriving; an
+/// imported curve; or one imported from a file here (the window's `import-curve` request).
+fn response_field(
+    ui: &mut Ui,
+    base: &str,
+    target: &Value,
+    entry: &Value,
+    context: &Context,
+) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let op = |op: &str, value: Option<Value>| {
+        let mut o = target.clone();
+        o["op"] = json!(op);
+        o["key"] = json!("quantum_efficiency");
+        if let Some(v) = value {
+            o["value"] = v;
+        }
+        o
+    };
+    let written = &entry["quantum_efficiency"];
+    let current = written["curve"].as_str();
+    let shown = match (current, written["value"].as_f64()) {
+        (Some(name), _) => name.to_owned(),
+        (None, Some(value)) => format!("constant {value}"),
+        _ if written.is_null() => "none: the light arriving".to_owned(),
+        _ => "points in the design".to_owned(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("response").color(DARK.text_dim)).on_hover_text(
+            "The quantum efficiency a camera counts photons by; none measures the light arriving",
+        );
+        egui::ComboBox::from_id_salt(format!("{base}/response"))
+            .selected_text(&shown)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(written.is_null(), "none: the light arriving")
+                    .clicked()
+                    && !written.is_null()
+                {
+                    operations.push(op("unset", None));
+                }
+                for name in context.curves_of("detector") {
+                    if ui.selectable_label(current == Some(name), name).clicked()
+                        && current != Some(name)
+                    {
+                        operations.push(op("set", Some(json!({ "curve": name }))));
+                    }
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(false, "Import a response…")
+                    .on_hover_text(
+                        "A table of wavelength and quantum efficiency, kept in your parts library",
+                    )
+                    .clicked()
+                {
+                    let then = vec![op("set", Some(json!(IMPORTED)))];
+                    operations
+                        .push(json!({ "op": "import-curve", "kind": "detector", "then": then }));
+                }
+            });
+    });
+    operations
+}
 
 /// How a source's rays are coloured (`ray_colour`, M22b): by how each ended (the
 /// default, not written) or by its wavelength.
@@ -2581,6 +2670,43 @@ pub fn moved_group(
         for (key, direction, given) in ports {
             if given {
                 set(key, json!(direction.map(tidy)));
+            }
+        }
+    }
+    operations
+}
+
+/// `members` mirrored across the plane through `anchor` square to scene axis `k`: each
+/// one's place on the other side of it (the selected one stays), the `k` part of its
+/// axis and of a cube's ports reversed.
+pub fn mirrored_group(members: &[Member], pitch: f64, anchor: V3, k: usize) -> Vec<Value> {
+    let mut operations = Vec::new();
+    for (table, entry, index, origin) in members {
+        if !entry["hole"].is_array() {
+            continue;
+        }
+        let mut now = *origin;
+        now[k] = 2.0 * anchor[k] - origin[k];
+        let flipped = |key: &str| -> Option<Value> {
+            let mut v = [0, 1, 2].map(|i| entry[key][i].as_f64());
+            v[k] = v[k].map(|x| -x);
+            let v = [v[0]?, v[1]?, v[2]?];
+            Some(json!(v.map(tidy)))
+        };
+        let mut set = |key: &str, value: Value| {
+            if !same(&entry[key], &value) {
+                let mut op = selector(table, entry, *index);
+                op["op"] = json!("set");
+                op["key"] = json!(key);
+                op["value"] = value;
+                operations.push(op);
+            }
+        };
+        set("hole", json!([tidy(now[0] / pitch), tidy(now[1] / pitch)]));
+        set("height", tidy(now[2]));
+        for key in ["axis", "excitation_port", "emission_port"] {
+            if let Some(value) = flipped(key) {
+                set(key, value);
             }
         }
     }

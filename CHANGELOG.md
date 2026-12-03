@@ -3,6 +3,25 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.23.0 (2026-12-03)
+
+- Mirror, in the Move panel of a table layout: choose X, Y or Z and press "Mirror in …".
+  The selection is reflected across the plane through the selected item, square to that
+  axis: the item stays on its hole with that part of its axis reversed (and a cube's
+  ports), and a group's other members go to the other side of the plane. It is written at
+  once, and waits while a move is pending.
+- M22's exit check, as a window test. A 25×/1.10 water objective is kept in the library
+  and placed again from it, with its back aperture drawn. One source is hidden and one
+  turned off. A test dye's response on the camera equals the curves folded by hand (1e-9).
+  The `signal` term equals `fluorescence`'s signal, and `irradiance` brings the sample to the
+  design focus to 9 nm.
+- Fixed: a sample placed face down, its axis away from the objective, sent its dye's light
+  away from it, so `fluorescence`, `response` and the `signal` term found no light on the
+  detector. The emission is now collected towards the objective's side.
+- Fixed: a camera could not be added in the window, as no response could be imported there.
+  The camera's dialog imports one ("Import a response…"). A detector's Properties choose or
+  import its response, and a source's light list can import a spectrum.
+
 ## 0.22.0 (2026-12-03)
 
 - M23, the browser by the toolbar's categories:
