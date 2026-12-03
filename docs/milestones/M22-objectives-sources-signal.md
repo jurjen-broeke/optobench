@@ -22,6 +22,57 @@ Proposed exit criterion, in the window alone:
 - Optimise with an `irradiance` merit brings a sample on a slide to the design focus
   (1 µm), and a `signal` merit equals `fluorescence`'s signal at the same placements.
 
+**Exit check (2026-12-03).** Met, every part in one window test,
+`the_m22_exit_objectives_sources_and_the_signal_in_the_window`. The layout is built with the
+Add controls: two lamps, a filter cube, the objective, a sample and a camera. It is placed and
+filled by the edits Properties send, with made-up curves.
+
+- **The objective:**
+  - A 25×/1.10 water objective, with the drawing's tube lens, working distance and parfocal
+    distance, is added by magnification and NA and kept in the library as
+    `own/25x-1.10-water`.
+  - It is placed again from the library; the first one is taken out.
+  - Its values are f = 8 mm, a back aperture of 17.6 mm and the pupil 72.957 mm from the
+    front. The back aperture is drawn as a ring of 8.8 mm in the pupil plane.
+- **The sources:**
+  - S1 is hidden: the view only, and it is still traced.
+  - S2 is turned off by its switch: it is not traced, the trace says so, and the browser
+    marks it off.
+- **The test dye** is added from the sample's Properties.
+- **Its response on the camera** equals the curves folded by hand to 1e-9 at all 696
+  nodes where the curves are flat between their edges: the cone of NA 1.10 in index 1.33,
+  through the beamsplitter (0.95 or 0.05) and the emitter (0.8 or 1e-6), counted by an
+  efficiency rising linearly from 0.4 at 380 nm.
+- **A `signal` term** where the design stands is `fluorescence`'s signal to 1e-12:
+  6.593e9 photons/s.
+- **An `irradiance` term**, 0.05 mm into the sample, moves the sample by −0.099991 mm against
+  −0.1 by hand. The sample is in water, as the objective is designed for, and starts 0.1 mm
+  from the design focus.
+
+Two things the check made plain, neither a fault:
+
+- **A dispersive sample.** The response launches each band of at most 20 nm with the cone at
+  its middle wavelength, as `fluorescence` does. In water the cone at a node is then off by
+  about 1e-3 at a band's ends. In a sample of constant index it is exact, so the check folds
+  the response there and focuses in water.
+- **A library objective takes no keys besides its placement, DOFs and dispersion**, so its
+  immersion cannot be changed in a design. Another immersion is another part.
+
+Two faults the user found in 0.22.0 with a layout of their own, fixed with the check:
+
+- **A sample placed face down sent its dye's light away from the objective.**
+  `fluorescence`, `response` and the `signal` term launched the emission towards the
+  sample's first face (its local −z) always. With the sample's axis turned away from the
+  objective, nothing was collected. The cone now opens towards the side the nearest
+  objective's front is on, and towards the first face without an objective. The test
+  `a_sample_placed_face_down_sends_its_light_to_the_objective_below_it` turns the response
+  test's sample over: the response is the cone again, to 1e-9.
+- **A camera could not be added in the window.** Its dialog listed only responses imported
+  as a detector's, and the window had no way to import one; "Import a curve…" imports a
+  filter. The camera's dialog now has "Import a response…". A detector's Properties
+  choose its response, or import one, and a source's light list can import a spectrum.
+  Tested by `a_cameras_response_and_a_sources_spectrum_are_imported_where_they_are_chosen`.
+
 ## Decided
 
 With the user (2026-12-02 and 2026-12-03):

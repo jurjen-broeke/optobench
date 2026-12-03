@@ -65,6 +65,8 @@ pub struct MoveTool {
     pub posts: Vec<V3>,
     /// What is moved, when it is a group: its name and size.
     pub label: Option<String>,
+    /// The scene axis a mirror reverses (0 x, 1 y, 2 z).
+    pub mirror_axis: usize,
 }
 
 impl Default for MoveTool {
@@ -80,6 +82,7 @@ impl Default for MoveTool {
             sources: Vec::new(),
             posts: Vec::new(),
             label: None,
+            mirror_axis: 0,
         }
     }
 }

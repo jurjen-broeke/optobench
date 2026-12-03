@@ -107,6 +107,9 @@ pub enum Request {
     MoveApply(Vec<(crate::moving::Handle, f64)>),
     /// Drop the pending move and end the tool.
     MoveCancel,
+    /// Mirror what Move moves across the plane through the selected item, square to this
+    /// scene axis (0 x, 1 y, 2 z), and write it.
+    Mirror(usize),
     /// Place the new item on this hole (column, row), or after the last item.
     Place(Option<(i64, i64)>),
     /// Do not place the new item.
@@ -740,7 +743,7 @@ fn move_panel(
 ) -> Option<Request> {
     let panel = Rect::from_min_size(
         rect.left_top() + Vec2::new(12.0, 12.0),
-        Vec2::new(270.0, 150.0),
+        Vec2::new(270.0, 178.0),
     );
     ui.painter().rect_filled(
         panel,
@@ -800,6 +803,34 @@ fn move_panel(
         return None;
     }
     let mut request = None;
+    child.horizontal(|ui| {
+        ui.label(egui::RichText::new("mirror").color(DARK.text_dim));
+        for (k, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if ui
+                .selectable_label(tool.mirror_axis == k, name)
+                .on_hover_text(format!(
+                    "Mirror across the plane through the selected item, square to {name}"
+                ))
+                .clicked()
+            {
+                tool.mirror_axis = k;
+            }
+        }
+        let name = ["X", "Y", "Z"][tool.mirror_axis.min(2)];
+        if ui
+            .add_enabled(
+                tool.pending.is_empty(),
+                egui::Button::new(format!("Mirror in {name}")),
+            )
+            .on_hover_text(format!(
+                "Reverse the {name} part of its axis, and of where a group's other members stand from it; written at once"
+            ))
+            .on_disabled_hover_text("Apply or cancel the move first")
+            .clicked()
+        {
+            request = Some(Request::Mirror(tool.mirror_axis));
+        }
+    });
     if let Some(label) = &tool.label {
         child.label(egui::RichText::new(label).size(11.0).color(DARK.text));
     }
