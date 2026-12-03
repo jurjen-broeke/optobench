@@ -4,7 +4,8 @@
 //!
 //! - [`lm`]: the Levenberg–Marquardt method with bounds, on any residuals.
 //! - [`Term`] and [`Merit`]: what alignment means, as residuals from a traced scene:
-//!   focus, centring, pointing, collimation, diameter, power, backscatter.
+//!   focus, centring, pointing, collimation, diameter, power, backscatter, and the
+//!   fluorescence signal and the irradiance in a sample (M22c), which are maximised.
 //! - [`optimise`]: the free DOFs of a scene (neither locked nor coupled) that minimise a
 //!   merit.
 
@@ -61,6 +62,32 @@ pub enum Term {
     /// weight it decides only where the optics leave a choice (two mirrors steering one
     /// beam, a lens and its detector refocusing alike).
     Headroom,
+    /// As much fluorescence on the detector as possible (M22c): the photons per second it
+    /// counts (by its quantum efficiency, where it has one) of `fluorophore`, or of every
+    /// dye, from every source that is on (`optobench_analysis::fluorescence`). Residual:
+    /// `per` over the signal, `per` its value where the design stands ([`prepare`]), so 1
+    /// at the start and 0.5 where the signal has doubled.
+    Signal {
+        /// The dye, by id; every one when `None`.
+        fluorophore: Option<String>,
+        /// The signal it is compared with (photons/s); 0 until [`prepare`]d.
+        per: f64,
+    },
+    /// As high an irradiance as possible where the light crosses `depth` (mm) into
+    /// `sample` (M22c): the power P of the light going in across that plane over π times
+    /// its power-weighted mean r² about its centroid, which is a Gaussian beam's peak
+    /// irradiance (P / (π w²/2), w its 1/e² radius). From the RMS radius, so that it
+    /// changes smoothly as the beam does. Residual: √(`per` / irradiance), `per` its value
+    /// where the design stands ([`prepare`]): 1 at the start, falling as the RMS radius.
+    /// Measured in the sample, not at a detector.
+    Irradiance {
+        /// The sample's id.
+        sample: String,
+        /// The plane's depth from the sample's first face, along its axis (mm).
+        depth: f64,
+        /// The irradiance it is compared with (W/mm²); 0 until [`prepare`]d.
+        per: f64,
+    },
 }
 
 impl Term {
@@ -75,6 +102,8 @@ impl Term {
             Term::Power => "power",
             Term::Backscatter => "backscatter",
             Term::Headroom => "headroom",
+            Term::Signal { .. } => "signal",
+            Term::Irradiance { .. } => "irradiance",
         }
     }
 }
@@ -112,15 +141,161 @@ pub fn headroom(scene: &Scene, values: &BTreeMap<String, f64>) -> Vec<f64> {
 /// of radius a the mean of r² is a²/2; for a Gaussian of 1/e² radius w it is w²/2.
 pub const DIAMETER_PER_RMS_RADIUS: f64 = 2.0 * std::f64::consts::SQRT_2;
 
-/// The residuals of `merit` for a traced scene, term by term (unweighted). A detector the
-/// direct light misses is an error: there is nothing to align. Headroom terms are
-/// measured on the DOFs ([`headroom`]) and come out empty here.
-pub fn residuals(merit: &[Merit], traced: &SceneTrace) -> Result<Vec<Vec<f64>>, String> {
+/// The value a term that is maximised measures in `scene` (traced as `traced`): the
+/// signal (photons/s) or the irradiance (W/mm²); `None` for the other terms.
+pub fn value(m: &Merit, scene: &Scene, traced: &SceneTrace) -> Result<Option<f64>, String> {
+    match &m.term {
+        Term::Signal { fluorophore, .. } => {
+            signal(scene, &m.detector, fluorophore.as_deref()).map(Some)
+        }
+        Term::Irradiance { sample, depth, .. } => {
+            irradiance(scene, traced, sample, *depth).map(|(i, _)| Some(i))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `merit` with every `signal` and `irradiance` term compared with its value in `scene`
+/// as it stands (`per`). A value of zero there is an error: there is nothing to improve on.
+pub fn prepare(merit: &[Merit], scene: &Scene) -> Result<Vec<Merit>, String> {
+    let wanted = merit
+        .iter()
+        .any(|m| matches!(m.term, Term::Signal { .. } | Term::Irradiance { .. }));
+    if !wanted {
+        return Ok(merit.to_vec());
+    }
+    let traced = scene.trace().map_err(|e| e.to_string())?;
     merit
         .iter()
         .map(|m| {
-            if m.term == Term::Headroom {
-                return Ok(Vec::new());
+            let mut m = m.clone();
+            if let Some(v) = value(&m, scene, &traced)? {
+                if !(v > 0.0 && v.is_finite()) {
+                    return Err(format!(
+                        "the {} is {v} where the design stands: nothing to improve on",
+                        m.term.name()
+                    ));
+                }
+                match &mut m.term {
+                    Term::Signal { per, .. } | Term::Irradiance { per, .. } => *per = v,
+                    _ => {}
+                }
+            }
+            Ok(m)
+        })
+        .collect()
+}
+
+/// The fluorescence photons per second detector `detector` counts, of `fluorophore` or of
+/// every dye, from every source (M22c).
+pub fn signal(scene: &Scene, detector: &str, fluorophore: Option<&str>) -> Result<f64, String> {
+    if !scene.detectors.iter().any(|d| d.id == detector) {
+        return Err(format!("no detector `{detector}`"));
+    }
+    let dyes: Vec<usize> = match fluorophore {
+        Some(id) => vec![
+            scene
+                .fluorophores
+                .iter()
+                .position(|f| f.id == id)
+                .ok_or_else(|| format!("no fluorophore `{id}`"))?,
+        ],
+        None => (0..scene.fluorophores.len()).collect(),
+    };
+    if dyes.is_empty() {
+        return Err("no fluorophores: give the sample a dye".into());
+    }
+    let settings = optobench_analysis::fluorescence::FluorescenceSettings::default();
+    let mut total = 0.0;
+    for source in 0..scene.sources.len() {
+        for &dye in &dyes {
+            let f = optobench_analysis::fluorescence::fluorescence(scene, source, dye, &settings)?;
+            total += f
+                .detectors
+                .iter()
+                .filter(|r| r.detector == detector)
+                .map(|r| r.counted.unwrap_or(r.arriving).photons)
+                .sum::<f64>();
+        }
+    }
+    Ok(total)
+}
+
+/// The irradiance where the light going into `sample` crosses `depth` (mm) from its first
+/// face (M22c), and the RMS radius there (mm): P / (π ⟨r²⟩) over the rays that cross it
+/// going in (each at the power it reaches the next face with), r about their
+/// power-weighted centroid in the plane.
+pub fn irradiance(
+    scene: &Scene,
+    traced: &SceneTrace,
+    sample: &str,
+    depth: f64,
+) -> Result<(f64, f64), String> {
+    let element = scene
+        .elements
+        .iter()
+        .find(|e| e.id == sample && matches!(e.kind, optobench_scene::ElementKind::Sample { .. }))
+        .ok_or_else(|| format!("no sample `{sample}`"))?;
+    let frame = element.frame;
+    let mut crossings: Vec<(f64, f64, f64)> = Vec::new();
+    for r in &traced.records {
+        let local: Vec<optobench_math::Vec3> =
+            r.points.iter().map(|p| frame.to_local_point(*p)).collect();
+        for (i, w) in local.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            if a.z < depth && b.z >= depth && b.z > a.z {
+                let t = (depth - a.z) / (b.z - a.z);
+                let power = r.powers.get(i).copied().unwrap_or(r.ray.power);
+                crossings.push((a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), power));
+                break;
+            }
+        }
+    }
+    let power: f64 = crossings.iter().map(|c| c.2).sum();
+    if power <= 0.0 {
+        return Err(format!(
+            "no light goes into sample `{sample}` across {depth} mm"
+        ));
+    }
+    let cx = crossings.iter().map(|c| c.0 * c.2).sum::<f64>() / power;
+    let cy = crossings.iter().map(|c| c.1 * c.2).sum::<f64>() / power;
+    let mean_r2 = crossings
+        .iter()
+        .map(|c| c.2 * ((c.0 - cx).powi(2) + (c.1 - cy).powi(2)))
+        .sum::<f64>()
+        / power;
+    Ok((power / (std::f64::consts::PI * mean_r2), mean_r2.sqrt()))
+}
+
+/// The residuals of `merit` for `scene` traced as `traced`, term by term (unweighted). A
+/// detector the direct light misses is an error: there is nothing to align. Headroom terms
+/// are measured on the DOFs ([`headroom`]) and come out empty here. `signal` and
+/// `irradiance` terms must be [`prepare`]d.
+pub fn residuals(
+    merit: &[Merit],
+    scene: &Scene,
+    traced: &SceneTrace,
+) -> Result<Vec<Vec<f64>>, String> {
+    merit
+        .iter()
+        .map(|m| {
+            match &m.term {
+                Term::Headroom => return Ok(Vec::new()),
+                Term::Signal { per, .. } | Term::Irradiance { per, .. } => {
+                    if *per <= 0.0 {
+                        return Err(format!(
+                            "a `{}` term is compared with its value where the design stands: prepare it first",
+                            m.term.name()
+                        ));
+                    }
+                    let v = value(m, scene, traced)?.unwrap_or(0.0);
+                    return Ok(vec![match m.term {
+                        Term::Signal { .. } if v > 0.0 => per / v,
+                        Term::Signal { .. } => f64::MAX.sqrt(),
+                        _ => (per / v).sqrt(),
+                    }]);
+                }
+                _ => {}
             }
             let d = traced
                 .detectors
@@ -144,7 +319,7 @@ pub fn residuals(merit: &[Merit], traced: &SceneTrace) -> Result<Vec<Vec<f64>>, 
                 Term::Diameter { target } => {
                     vec![DIAMETER_PER_RMS_RADIUS * d.direct_rms_radius - target]
                 }
-                Term::Headroom => Vec::new(),
+                Term::Headroom | Term::Signal { .. } | Term::Irradiance { .. } => Vec::new(),
                 Term::Backscatter if d.returning => {
                     if d.through <= 0.0 {
                         return Err(format!(
@@ -210,6 +385,7 @@ pub fn optimise(
     if merit.iter().all(|m| m.term == Term::Headroom) {
         return Err("no merit terms: say what alignment should achieve".into());
     }
+    let merit = &prepare(merit, scene)?;
     let free: Vec<&optobench_scene::dof::Dof> = scene
         .dofs
         .iter()
@@ -241,7 +417,7 @@ pub fn optimise(
             .collect();
         let moved = scene.moved(&values).map_err(|e| e.to_string())?;
         let traced = moved.trace().map_err(|e| e.to_string())?;
-        let mut terms = residuals(merit, &traced)?;
+        let mut terms = residuals(merit, &moved, &traced)?;
         for (term, m) in terms.iter_mut().zip(merit) {
             if m.term == Term::Headroom {
                 *term = headroom(scene, &values);

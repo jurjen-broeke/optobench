@@ -34,6 +34,7 @@ pub mod light;
 pub mod photon;
 mod psf;
 mod pupil;
+pub mod response;
 pub mod sample;
 pub mod separation;
 mod spot;

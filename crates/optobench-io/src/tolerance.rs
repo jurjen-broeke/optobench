@@ -378,6 +378,16 @@ pub fn tolerancing(root: &Table, scene: &Scene) -> Result<Tolerancing, FileError
                     "{context}: a criterion is measured at a detector; headroom belongs in [[merit]]"
                 )));
             }
+            if matches!(
+                merit.term,
+                optobench_optimize::Term::Signal { .. }
+                    | optobench_optimize::Term::Irradiance { .. }
+            ) {
+                return Err(error(format!(
+                    "{context}: `{}` is compared with the design as it stands, for Optimise; it belongs in [[merit]]",
+                    merit.term.name()
+                )));
+            }
             if !scene.detectors.iter().any(|d| d.id == merit.detector) {
                 return Err(error(format!(
                     "{context}: no detector `{}`",

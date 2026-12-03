@@ -327,6 +327,30 @@ fn objective_summary(part: &Value) -> String {
     )
 }
 
+/// A dye file being imported for a sample (M22c): FPbase's JSON, or a table of spectra
+/// with the values a table does not hold; its terms shown before anything is stored.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DyeImport {
+    /// The file.
+    pub path: PathBuf,
+    /// The sample and layer it goes into, at 1 µM.
+    pub sample: String,
+    pub layer: u64,
+    /// Its id in the design.
+    pub id: String,
+    /// For a table: its quantum yield, extinction coefficient at the peak (optional) and
+    /// where they come from.
+    pub quantum_yield: String,
+    pub extinction: String,
+    pub source: String,
+    /// Whether it is a table (not FPbase's JSON).
+    pub table: bool,
+    /// What `import-fluorophore` showed before the terms were accepted.
+    pub preview: Option<Value>,
+    /// Why it could not be read.
+    pub error: Option<String>,
+}
+
 /// A cube's set to choose, and what to pick of it; the set clicked, if one was.
 fn cube_choices(ui: &mut egui::Ui, form: &mut AddForm) -> Option<String> {
     let mut clicked = None;
@@ -437,6 +461,8 @@ pub struct App {
     notice: Option<(bool, String)>,
     /// A material file waiting for its licence notice to be accepted: path, name, notice.
     licence: Option<(PathBuf, String, Value)>,
+    /// A dye being imported for a sample (M22c).
+    pub(crate) dye_import: Option<DyeImport>,
     /// See `screenshot`.
     shot: Option<Shot>,
     /// The graph cursor of the last frame (its x quantity and value), shown on graphs
@@ -688,6 +714,7 @@ impl App {
             drafts_version: 0,
             notice: None,
             licence: None,
+            dye_import: None,
             shot: std::env::var_os("OPTOBENCH_UI_SCREENSHOT").map(|p| Shot {
                 path: PathBuf::from(p),
                 trace: std::env::var_os("OPTOBENCH_UI_TRACE").is_some(),
@@ -903,6 +930,12 @@ impl App {
     /// Sends edit operations for the open design.
     fn apply(&mut self, operations: Vec<Value>) {
         // Requests that are no edits: the space around a free DOF (M19).
+        let (imports, operations): (Vec<Value>, Vec<Value>) = operations
+            .into_iter()
+            .partition(|o| o["op"] == "import-dye");
+        if let Some(request) = imports.first() {
+            self.start_dye_import(request);
+        }
         let (searches, operations): (Vec<Value>, Vec<Value>) =
             operations.into_iter().partition(|o| o["op"] == "clearance");
         if let Some(doc) = &mut self.doc {
@@ -1883,6 +1916,213 @@ impl App {
         }
     }
 
+    /// Asks for a dye file and starts its import into `request`'s sample (M22c).
+    fn start_dye_import(&mut self, request: &Value) {
+        let folder = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.parent().map(std::path::Path::to_path_buf));
+        let Some(path) = (self.chooser)(Choice::Import { folder }) else {
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let id: String = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let table = path
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("json"));
+        let mut import = DyeImport {
+            sample: request["sample"].as_str().unwrap_or_default().to_owned(),
+            layer: request["layer"].as_u64().unwrap_or(1),
+            id,
+            quantum_yield: String::new(),
+            extinction: String::new(),
+            source: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            table,
+            preview: None,
+            error: None,
+            path,
+        };
+        if !table {
+            self.read_dye(&mut import);
+        }
+        self.dye_import = Some(import);
+    }
+
+    /// The parameters of `import-fluorophore` for a dye import.
+    fn dye_parameters(import: &DyeImport) -> Result<Value, String> {
+        let mut parameters = json!({
+            "spectra": import.path.to_string_lossy(),
+            "id": import.id.trim(),
+        });
+        if import.table {
+            let yield_ = import
+                .quantum_yield
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|q| (0.0..=1.0).contains(q))
+                .ok_or("a quantum yield from 0 to 1 is needed")?;
+            parameters["quantum_yield"] = json!(yield_);
+            parameters["source"] = json!(import.source.trim());
+            if !import.extinction.trim().is_empty() {
+                let e = import
+                    .extinction
+                    .trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|e| *e > 0.0)
+                    .ok_or("the extinction coefficient is a number above 0, or empty")?;
+                parameters["extinction_coefficient"] = json!(e);
+            }
+        }
+        Ok(parameters)
+    }
+
+    /// Reads a dye file without storing it: its terms and what it holds.
+    fn read_dye(&mut self, import: &mut DyeImport) {
+        import.preview = None;
+        import.error = None;
+        let parameters = match Self::dye_parameters(import) {
+            Ok(p) => p,
+            Err(why) => {
+                import.error = Some(why);
+                return;
+            }
+        };
+        let mut parameters = parameters;
+        if let (Some(p), Some(d)) = (
+            parameters.as_object_mut(),
+            self.data_parameter().as_object(),
+        ) {
+            p.extend(d.clone());
+        }
+        match optobench_commands::Registry::standard().run("import-fluorophore", &parameters) {
+            Ok(v) => import.preview = Some(v),
+            Err(e) => import.error = Some(e.message),
+        }
+    }
+
+    /// The dye import's dialog: the values a table needs, the source's terms, and the
+    /// import into the design and the sample (M22c).
+    fn dye_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut import) = self.dye_import.take() else {
+            return;
+        };
+        let mut done: Option<bool> = None;
+        let mut read = false;
+        let response = egui::Modal::new(egui::Id::unique("dye-import")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.label(
+                RichText::new(format!(
+                    "Import a dye into {} layer {}",
+                    import.sample, import.layer
+                ))
+                .strong()
+                .size(14.0),
+            );
+            ui.label(RichText::new(import.path.to_string_lossy()).color(DARK.text_dim));
+            egui::Grid::new("dye-import-grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("id in the design");
+                    ui.text_edit_singleline(&mut import.id);
+                    ui.end_row();
+                    if import.table {
+                        ui.label("quantum yield");
+                        ui.text_edit_singleline(&mut import.quantum_yield);
+                        ui.end_row();
+                        ui.label("extinction at the peak, L/(mol cm)");
+                        ui.text_edit_singleline(&mut import.extinction);
+                        ui.end_row();
+                        ui.label("where these come from");
+                        ui.text_edit_singleline(&mut import.source);
+                        ui.end_row();
+                    }
+                });
+            if ui.button("Read").clicked() {
+                read = true;
+            }
+            if let Some(why) = &import.error {
+                ui.label(RichText::new(why).color(Color32::from_rgb(235, 110, 90)));
+            }
+            if let Some(preview) = &import.preview {
+                ui.label(RichText::new("Terms").color(DARK.text_dim));
+                let notice = match &preview["notice"] {
+                    Value::Array(lines) => lines
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    Value::String(s) => s.clone(),
+                    _ => String::new(),
+                };
+                ui.label(notice);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                let ready = import.preview.is_some();
+                let accept = egui::Button::new(
+                    RichText::new("Accept the terms and import").color(Color32::WHITE),
+                )
+                .fill(self.accent().fill);
+                if ui.add_enabled(ready, accept).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if read {
+            self.read_dye(&mut import);
+        }
+        match done {
+            Some(true) => {
+                let design = self
+                    .doc
+                    .as_ref()
+                    .map(|d| d.path.to_string_lossy().into_owned());
+                let parameters = Self::dye_parameters(&import).map(|mut p| {
+                    p["accept_licence"] = json!(true);
+                    if let Some(design) = &design {
+                        p["append_to"] = json!(design);
+                    }
+                    p
+                });
+                match parameters {
+                    Ok(p) => {
+                        if self.quick("import-fluorophore", p).is_some() {
+                            let id = import.id.trim().to_owned();
+                            self.notice = Some((false, format!("Dye `{id}` imported")));
+                            self.apply(vec![json!({
+                                "op": "set", "table": "fluorophore", "id": id,
+                                "key": "concentrations",
+                                "value": [{ "sample": import.sample, "layer": import.layer, "micromolar": 1.0 }],
+                            })]);
+                        }
+                    }
+                    Err(why) => {
+                        import.error = Some(why);
+                        self.dye_import = Some(import);
+                    }
+                }
+            }
+            Some(false) => {}
+            None if response.should_close() => {}
+            None => self.dye_import = Some(import),
+        }
+    }
+
     /// The licence notice of a material file being imported, to accept or cancel.
     fn licence_dialog(&mut self, ctx: &egui::Context) {
         let Some((path, name, preview)) = self.licence.clone() else {
@@ -2715,6 +2955,126 @@ impl App {
                             row(ui, self, i, scene.items[i].id.clone());
                         }
                     });
+                // Light paths, actuators and dyes (M21g, M22c): chosen here, edited in
+                // Properties; dyes are added from a sample's Properties.
+                let actuator_curves: Vec<String> = self
+                    .imported_curves
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|c| c["kind"] == "actuator")
+                    .filter_map(|c| c["name"].as_str().map(str::to_owned))
+                    .collect();
+                let mut added = Vec::new();
+                for (table, title) in [
+                    ("light_path", "Light paths"),
+                    ("actuator", "Actuators"),
+                    ("fluorophore", "Dyes"),
+                ] {
+                    let entries: Vec<Value> =
+                        scene.design[table].as_array().cloned().unwrap_or_default();
+                    let taken = |id: &str| entries.iter().any(|e| e["id"] == id);
+                    egui::CollapsingHeader::new(format!("{title} ({})", entries.len()))
+                        .id_salt(table)
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for e in &entries {
+                                let Some(id) = e["id"].as_str() else { continue };
+                                let key = (table.to_owned(), id.to_owned());
+                                let on = self.focus.as_ref() == Some(&key);
+                                let label = match table {
+                                    "light_path" => format!(
+                                        "{id}  ·  {}",
+                                        e["purpose"].as_str().unwrap_or("?")
+                                    ),
+                                    "fluorophore" if e["gaussian"].is_object() => {
+                                        format!("{id}  ·  test dye")
+                                    }
+                                    _ => id.to_owned(),
+                                };
+                                if ui.selectable_label(on, label).clicked() {
+                                    self.focus = (!on).then_some(key);
+                                    self.selected = None;
+                                }
+                            }
+                            let fresh = |stem: &str| {
+                                (1..)
+                                    .map(|k| format!("{stem}{k}"))
+                                    .find(|id| !taken(id))
+                                    .unwrap_or_default()
+                            };
+                            match table {
+                                "light_path" => {
+                                    let first = scene.design["source"][0]["id"].as_str();
+                                    match first {
+                                        Some(source) => {
+                                            for purpose in ["image", "stimulate"] {
+                                                if ui
+                                                    .small_button(format!("Add a light path to {purpose}"))
+                                                    .on_hover_text("Sources on together and what for (separation); choose its sources in Properties")
+                                                    .clicked()
+                                                {
+                                                    let id = fresh(purpose);
+                                                    added.push((
+                                                        json!({ "op": "add", "table": "light_path", "entry": [
+                                                            ["id", id], ["sources", [source]], ["purpose", purpose],
+                                                        ] }),
+                                                        (table.to_owned(), id),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            ui.label(
+                                                RichText::new("Add a source first")
+                                                    .color(DARK.text_dim),
+                                            );
+                                        }
+                                    }
+                                }
+                                "actuator" => {
+                                    if actuator_curves.is_empty() {
+                                        ui.label(
+                                            RichText::new("Import an action spectrum first: drop a curve table on the window, kind actuator")
+                                                .color(DARK.text_dim)
+                                                .size(11.0),
+                                        );
+                                    }
+                                    for name in &actuator_curves {
+                                        if ui
+                                            .small_button(format!("Add {name}"))
+                                            .on_hover_text("What stimulating light acts on, by its imported action spectrum")
+                                            .clicked()
+                                        {
+                                            let id: String = name
+                                                .chars()
+                                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                                .collect();
+                                            let id = if taken(&id) { fresh(&id) } else { id };
+                                            added.push((
+                                                json!({ "op": "add", "table": "actuator", "entry": [
+                                                    ["id", id], ["curve", name],
+                                                ] }),
+                                                (table.to_owned(), id),
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    ui.label(
+                                        RichText::new("Add dyes in a sample's Properties")
+                                            .color(DARK.text_dim)
+                                            .size(11.0),
+                                    );
+                                }
+                            }
+                        });
+                }
+                for (op, focus) in added {
+                    self.apply(vec![op]);
+                    self.focus = Some(focus);
+                    self.selected = None;
+                }
                 // What the optimiser aligns for: always listed, terms added here.
                 let merit = scene.design["merit"]
                     .as_array()
@@ -2733,11 +3093,19 @@ impl App {
                                 Value::Null => String::new(),
                                 t => format!(" → {t}"),
                             };
-                            let label = format!(
-                                "{} · {}{target}",
-                                term["kind"].as_str().unwrap_or("?"),
-                                term["detector"].as_str().unwrap_or("")
-                            );
+                            let label = if term["kind"] == "irradiance" {
+                                format!(
+                                    "irradiance · {} at {} mm",
+                                    term["sample"].as_str().unwrap_or("?"),
+                                    term["depth_mm"].as_f64().unwrap_or(0.0)
+                                )
+                            } else {
+                                format!(
+                                    "{} · {}{target}",
+                                    term["kind"].as_str().unwrap_or("?"),
+                                    term["detector"].as_str().unwrap_or("")
+                                )
+                            };
                             if ui.selectable_label(on, label).clicked() {
                                 self.focus = (!on).then_some(key);
                                 self.selected = None;
@@ -2770,11 +3138,27 @@ impl App {
                                 ("diameter", "the beam this wide (mm; target 5 to start)"),
                                 ("focus", "the smallest spot (mm)"),
                                 ("power", "as much light as possible arriving"),
+                                ("signal", "as much fluorescence counted as possible (photons/s; the design's dyes)"),
+                                ("irradiance", "the light as concentrated as possible where it enters the first sample (its RMS radius there)"),
                                 ("headroom", "adjusters near the middle of their ranges (small weight)"),
                             ] {
                                 if ui.button(kind).on_hover_text(help).clicked() {
                                     let mut entry = vec![json!(["kind", kind])];
-                                    if kind != "headroom" {
+                                    if kind == "irradiance" {
+                                        let sample = scene.design["element"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .find(|e| e["kind"] == "sample")
+                                            .and_then(|e| e["id"].as_str());
+                                        let Some(sample) = sample else {
+                                            self.notice = Some((true, "irradiance is measured in a sample: add one first".into()));
+                                            ui.close();
+                                            continue;
+                                        };
+                                        entry.push(json!(["sample", sample]));
+                                        entry.push(json!(["depth_mm", 0.0]));
+                                    } else if kind != "headroom" {
                                         entry.push(json!(["detector", detector]));
                                     }
                                     if kind == "diameter" {
@@ -3889,6 +4273,7 @@ impl eframe::App for App {
         }
         self.confirm_dialog(&ctx);
         self.licence_dialog(&ctx);
+        self.dye_dialog(&ctx);
         self.graph_dialog(&ctx);
         self.new_dialog(&ctx);
         self.add_form(&ctx);
@@ -4084,6 +4469,20 @@ mod exit {
         h.step();
         h.step();
         settle(h);
+    }
+
+    /// As [`click`], for a widget that may lie below what a panel shows: scrolled into view
+    /// first.
+    fn reach_and_click(h: &mut Harness<'static, App>, label: &str) {
+        h.step();
+        h.query_all_by_label(label)
+            .next()
+            .unwrap_or_else(|| panic!("no `{label}` on the screen"))
+            .scroll_to_me();
+        for _ in 0..4 {
+            h.step();
+        }
+        click(h, label);
     }
 
     fn errors(h: &Harness<'static, App>) -> Vec<String> {
@@ -4429,6 +4828,123 @@ mod exit {
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("ray_colour = \"wavelength\""), "{text}");
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    #[test]
+    fn a_sample_gets_its_dyes_and_the_design_its_light_paths_merits_and_response_in_the_window() {
+        // A lamp up through an objective of NA 0.8 into 20 µm of sample; a camera below.
+        let dir = scratch("dyes");
+        let path = dir.join("scope.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n[table]\npitch = 25.0\n\
+             [[source]]\nid = \"lamp\"\nkind = \"collimated\"\nwavelength_um = 0.47\npower_w = 0.001\ndiameter = 0.1\nhole = [4, 0]\nheight = 100.0\naxis = [0, 0, 1]\n\
+             [[element]]\nid = \"OBJ\"\nkind = \"objective\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, 1]\nfocal_length = 9.0\nna = 0.8\npupil_distance = 45.0\nworking_distance = 2.0\nimmersion = 1.33\ndiameter = 30.0\n\
+             [[element]]\nid = \"SA\"\nkind = \"sample\"\nhole = [4, 0]\nheight = 196.99\naxis = [0, 0, 1]\nabove = 1.33\nbelow = 1.33\nlayers = [ { thickness = 0.02, material = 1.33 } ]\n\
+             [[detector]]\nid = \"cam\"\nhole = [4, 0]\nheight = -25.0\naxis = [0, 0, -1]\nsize = [24, 24]\npixels = [16, 16]\n",
+        )
+        .expect("written");
+        let written = || std::fs::read_to_string(&path).expect("read");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        // A test dye, from the sample's Properties.
+        h.state_mut().focus = Some(("element".into(), "SA".into()));
+        h.step();
+        reach_and_click(&mut h, "Add a test dye");
+        reach_and_click(&mut h, "Add the test dye");
+        let text = written();
+        assert!(
+            text.contains("gaussian = { emission_nm = [515, 40], excitation_nm = [488, 30] }"),
+            "{text}"
+        );
+        assert!(
+            text.contains("concentrations = [{ layer = 1, micromolar = 1, sample = \"SA\" }]"),
+            "{text}"
+        );
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        assert!(
+            h.query_by_label("test (test dye)").is_some(),
+            "listed in the sample"
+        );
+        assert!(
+            h.query_by_label("test  ·  test dye").is_some(),
+            "listed among the dyes"
+        );
+        // A dye from a table of spectra, with its quantum yield, after its terms.
+        let table = dir.join("red.csv");
+        std::fs::write(
+            &table,
+            "wavelength,red ex,red em\n540,0.2,0\n560,1,0.1\n580,0.3,0.8\n600,0,1\n640,0,0.2\n",
+        )
+        .expect("written");
+        h.state_mut().chooser = answer(&table);
+        reach_and_click(&mut h, "Import a dye…");
+        {
+            let import = h.state_mut().dye_import.as_mut().expect("the dialog");
+            assert_eq!(import.id, "red");
+            import.quantum_yield = "0.6".into();
+        }
+        click(&mut h, "Read");
+        assert!(
+            h.state()
+                .dye_import
+                .as_ref()
+                .is_some_and(|d| d.preview.is_some()),
+            "{:?}",
+            h.state().dye_import.as_ref().and_then(|d| d.error.clone())
+        );
+        click(&mut h, "Accept the terms and import");
+        settle(&mut h);
+        let text = written();
+        assert!(text.contains("id = \"red\""), "{text}");
+        assert_eq!(text.matches("sample = \"SA\"").count(), 2, "{text}");
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // A light path to image with the lamp.
+        click(&mut h, "Add a light path to image");
+        let text = written();
+        assert!(
+            text.contains("[[light_path]]") && text.contains("id = \"image1\""),
+            "{text}"
+        );
+        assert!(text.contains("sources = [\"lamp\"]"), "{text}");
+        // Merit terms: the signal on the camera, the irradiance in the sample.
+        for kind in ["signal", "irradiance"] {
+            // The list grows: the menu's button may be below what the browser shows.
+            reach_and_click(&mut h, "Add a term");
+            click(&mut h, kind);
+        }
+        let text = written();
+        assert!(
+            text.contains("kind = \"signal\"") && text.contains("detector = \"cam\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("kind = \"irradiance\"") && text.contains("sample = \"SA\""),
+            "{text}"
+        );
+        assert!(h.query_by_label("irradiance · SA at 0 mm").is_some());
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // The response to wavelength, among the graphs.
+        if let Some(doc) = h.state_mut().doc.as_mut() {
+            doc.draw_graphs(&["response".to_owned()]);
+        }
+        settle(&mut h);
+        let drawn = h
+            .state()
+            .doc
+            .as_ref()
+            .map(|d| {
+                d.graphs
+                    .iter()
+                    .map(|g| g.graph.title.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert!(
+            drawn.iter().any(|t| t == "Response to wavelength on `cam`"),
+            "{drawn:?} {:?}",
+            errors(&h)
+        );
     }
 
     #[test]

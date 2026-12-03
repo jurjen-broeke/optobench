@@ -236,6 +236,10 @@
 //! returning = true                  # optional, default false: records only light crossing
 //!                                   # its plane against its axis, and stops nothing
 //!
+//! # [[fluorophore]] id = "test", gaussian = { excitation_nm = [488, 30], emission_nm = [515, 40] }
+//! #                                 # a made-up test dye (M22c): excitation and emission as
+//! #                                 # Gaussians [peak, FWHM] in nm; quantum_yield and
+//! #                                 # extinction_coefficient (at the peak) as for any dye
 //! [[fluorophore]]                   # what a dye or protein absorbs and emits (M11b)
 //! id = "dye"
 //! source = "…"                      # where the values come from (required)
@@ -2922,6 +2926,71 @@ pub(crate) fn actuators(
     Ok(out)
 }
 
+/// A Gaussian of full width at half maximum `fwhm` about `peak` (nm), relative (1 at the
+/// peak), as [wavelength µm, value] rows every nm out to 3 FWHM either side.
+pub fn gaussian_rows(peak: f64, fwhm: f64) -> Vec<(f64, f64)> {
+    let reach = (3.0 * fwhm).ceil() as i64;
+    (-reach..=reach)
+        .map(|k| {
+            let nm = peak + k as f64;
+            let x = (nm - peak) / fwhm;
+            (nm * 1e-3, (-4.0 * core::f64::consts::LN_2 * x * x).exp())
+        })
+        .collect()
+}
+
+/// A fluorophore given as `gaussian = { excitation_nm = [peak, fwhm], emission_nm = [peak,
+/// fwhm] }`, a made-up dye for trying a filter set (M22c): its table with `excitation`
+/// and `emission` made from the Gaussians ([`gaussian_rows`]) and, without a `source`, one
+/// that says it is made up. `None` for any other entry.
+fn gaussian_dye(item: &Item) -> Result<Option<Table>, FileError> {
+    let Some(value) = item.table.get("gaussian") else {
+        return Ok(None);
+    };
+    let context = format!("{} `gaussian`", item.context);
+    let given = value.as_table().ok_or_else(|| {
+        error(format!(
+            "{context}: is {{ excitation_nm = [peak, fwhm], emission_nm = [peak, fwhm] }}"
+        ))
+    })?;
+    check_keys(given, &["excitation_nm", "emission_nm"], &context)?;
+    for key in ["excitation", "emission"] {
+        if item.table.contains_key(key) {
+            return Err(error(format!(
+                "{}: `gaussian` makes `{key}`; give one or the other",
+                item.context
+            )));
+        }
+    }
+    let inner = Item {
+        table: given,
+        context: context.clone(),
+    };
+    let mut table = item.table.clone();
+    for (key, into) in [("excitation_nm", "excitation"), ("emission_nm", "emission")] {
+        let (peak, fwhm) = inner.pair(key)?;
+        if !(peak > 0.0 && fwhm > 0.0 && peak - 3.0 * fwhm > 0.0) {
+            return Err(error(format!(
+                "{context}: `{key}` is [peak, fwhm] in nm, both positive, the peak more than 3 FWHM from 0"
+            )));
+        }
+        table.insert(
+            into.into(),
+            Value::Array(
+                gaussian_rows(peak, fwhm)
+                    .into_iter()
+                    .map(|(w, v)| Value::Array(vec![Value::Float(w), Value::Float(v)]))
+                    .collect(),
+            ),
+        );
+    }
+    table.remove("gaussian");
+    table.entry("source").or_insert_with(|| {
+        Value::String("made up: a test dye of Gaussian excitation and emission".into())
+    });
+    Ok(Some(table))
+}
+
 /// The `[[fluorophore]]` entries (layouts and sidecars alike), checked against the
 /// scene's samples.
 pub(crate) fn fluorophores(
@@ -2929,11 +2998,21 @@ pub(crate) fn fluorophores(
     scene: &Scene,
 ) -> Result<Vec<optobench_scene::Fluorophore>, FileError> {
     let mut out: Vec<optobench_scene::Fluorophore> = Vec::new();
-    for item in items(root, "fluorophore")? {
+    for given in items(root, "fluorophore")? {
+        // A made-up test dye's Gaussians, as tables (M22c).
+        let expanded = gaussian_dye(&given)?;
+        let item = match &expanded {
+            Some(table) => Item {
+                table,
+                context: given.context.clone(),
+            },
+            None => given,
+        };
         check_keys(
             item.table,
             &[
                 "id",
+                "gaussian",
                 "source",
                 "quantum_yield",
                 "lifetime_ns",

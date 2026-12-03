@@ -396,7 +396,11 @@ pub(crate) fn check_moves(parameters: &Parameters) -> Result<Value, CommandError
     let traced = step_scene
         .trace()
         .map_err(|e| failed(format!("{path}: {e}")))?;
-    let now_merit = residuals(&merit, &traced).map_err(|e| failed(format!("{path}: {e}")))?;
+    // A signal or irradiance term is compared with the export as it stands.
+    let merit = optobench_optimize::prepare(&merit, &step_scene)
+        .map_err(|e| failed(format!("{path}: {e}")))?;
+    let now_merit =
+        residuals(&merit, &step_scene, &traced).map_err(|e| failed(format!("{path}: {e}")))?;
     let mut result = json!({
         "ok": all_ok,
         "poses": checks,

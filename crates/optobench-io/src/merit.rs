@@ -16,6 +16,18 @@
 //! target = 5.0                      # mm, required
 //!
 //! [[merit]]
+//! kind = "signal"                   # the fluorescence a detector counts (photons/s), as
+//! detector = "camera"               # high as it goes (M22c); fluorophore optional (default
+//! fluorophore = "gfp"               # every dye); residual: its value where the design
+//!                                   # stands over its value now
+//!
+//! [[merit]]
+//! kind = "irradiance"               # the light going into a sample across depth_mm (from
+//! sample = "S"                      # its first face; default 0) as concentrated as it
+//! depth_mm = 0.1                    # goes: P / (π ⟨r²⟩) from its RMS radius; no detector;
+//!                                   # residual √(at the start / now)
+//!
+//! [[merit]]
 //! kind = "headroom"                 # adjusters near the middle of their ranges (no detector):
 //! weight = 0.01                     # (value − middle) / half range per free DOF with a
 //!                                   # range; default weight 0.01, so it decides only where
@@ -45,6 +57,59 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             weight,
         });
     }
+    let weight = || -> Result<f64, FileError> {
+        let weight = item.optional_number("weight", 1.0)?;
+        if weight > 0.0 && weight.is_finite() {
+            Ok(weight)
+        } else {
+            Err(error(format!(
+                "{}: `weight` must be positive",
+                item.context
+            )))
+        }
+    };
+    // Maximised, compared with the design as it stands (M22c).
+    if kind == "signal" {
+        check_keys(
+            item.table,
+            &["kind", "detector", "fluorophore", "weight"],
+            &item.context,
+        )?;
+        return Ok(Merit {
+            term: Term::Signal {
+                fluorophore: match item.table.get("fluorophore") {
+                    None => None,
+                    Some(_) => Some(item.text("fluorophore")?.to_owned()),
+                },
+                per: 0.0,
+            },
+            detector: item.text("detector")?.to_owned(),
+            weight: weight()?,
+        });
+    }
+    if kind == "irradiance" {
+        check_keys(
+            item.table,
+            &["kind", "sample", "depth_mm", "weight"],
+            &item.context,
+        )?;
+        let depth = item.optional_number("depth_mm", 0.0)?;
+        if !(depth >= 0.0 && depth.is_finite()) {
+            return Err(error(format!(
+                "{}: `depth_mm` is a depth into the sample, not negative",
+                item.context
+            )));
+        }
+        return Ok(Merit {
+            term: Term::Irradiance {
+                sample: item.text("sample")?.to_owned(),
+                depth,
+                per: 0.0,
+            },
+            detector: String::new(),
+            weight: weight()?,
+        });
+    }
     let targeted = matches!(kind, "centring" | "pointing" | "diameter");
     let mut keys = vec!["kind", "detector", "weight"];
     if targeted {
@@ -70,7 +135,7 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
         "backscatter" => Term::Backscatter,
         other => {
             return Err(error(format!(
-                "{}: merit kind `{other}` is not known; use \"focus\", \"centring\", \"pointing\", \"collimation\", \"diameter\", \"power\", \"backscatter\" or \"headroom\"",
+                "{}: merit kind `{other}` is not known; use \"focus\", \"centring\", \"pointing\", \"collimation\", \"diameter\", \"power\", \"backscatter\", \"signal\", \"irradiance\" or \"headroom\"",
                 item.context
             )));
         }

@@ -1464,6 +1464,7 @@ pub fn focus_crossings(focus: &Focus) -> Graph {
 pub fn spot(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Graph> {
     let d = scene.detectors.get(detector)?;
     let mut per_source: Vec<Vec<(f64, f64)>> = vec![Vec::new(); scene.sources.len().max(1)];
+    let owners = scene.launch_sources();
     for record in &trace.records {
         if record.generation > 0 {
             continue;
@@ -1477,17 +1478,8 @@ pub fn spot(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Graph>
         let Some(p) = record.detector_point else {
             continue;
         };
-        // The source it came from: the nearest source origin to the launch point.
-        let source = scene
-            .sources
-            .iter()
-            .enumerate()
-            .min_by(|a, b| {
-                let da = (a.1.frame.origin() - record.origin.position).length();
-                let db = (b.1.frame.origin() - record.origin.position).length();
-                da.total_cmp(&db)
-            })
-            .map_or(0, |(i, _)| i);
+        // The source that launched it (M22b).
+        let source = owners.get(record.launch).copied().unwrap_or(0);
         per_source[source].push(p);
     }
     let series: Vec<Series> = per_source
@@ -1519,12 +1511,194 @@ pub fn spot(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Graph>
     })
 }
 
-/// The irradiance on detector `detector`, pixel by pixel.
-pub fn irradiance(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<Graph> {
+/// A detector's response to wavelength (M22c): the share of the light emitted at each
+/// wavelength that it counts (%), with each dye's emission drawn relative to the response's
+/// greatest value for comparison.
+pub fn response(scene: &Scene, r: &crate::response::Response) -> Graph {
+    let percent: Vec<(f64, f64)> = r
+        .nodes
+        .iter()
+        .map(|&(w, _, counted)| (w * 1e-3, 100.0 * counted))
+        .collect();
+    let top = percent.iter().map(|p| p.1).fold(0.0, f64::max);
+    let mut series = vec![Series {
+        label: if r.counted { "counted" } else { "arriving" }.into(),
+        points: percent,
+        mark: Mark::Line,
+        reference: false,
+    }];
+    for f in &scene.fluorophores {
+        let Some(e) = &f.emission else { continue };
+        let points: Vec<(f64, f64)> = r
+            .nodes
+            .iter()
+            .map(|&(w, _, _)| (w, e.at(w).unwrap_or(0.0)))
+            .collect();
+        let peak = points.iter().map(|p| p.1).fold(0.0, f64::max);
+        if peak <= 0.0 || top <= 0.0 {
+            continue;
+        }
+        series.push(Series {
+            label: format!("{} emission (relative)", f.id),
+            points: points
+                .into_iter()
+                .map(|(w, v)| (w * 1e-3, v / peak * top))
+                .collect(),
+            mark: Mark::Line,
+            reference: true,
+        });
+    }
+    let mut notes = vec![
+        format!(
+            "emitted in `{}` layer {}, at ({:.3}, {:.3}, {:.3}) mm, flat in photons",
+            r.sample, r.layer, r.point.x, r.point.y, r.point.z
+        ),
+        format!(
+            "the objective takes in {:.3} % of all directions",
+            100.0 * r.cone
+        ),
+    ];
+    notes.extend(
+        r.dyes
+            .iter()
+            .map(|(id, share)| format!("`{id}`: {:.4} % of its photons counted", 100.0 * share)),
+    );
+    Graph {
+        title: format!("Response to wavelength on `{}`", r.detector),
+        x: Axis::new("wavelength", Unit::Length),
+        y: Axis::new("counted, % of emitted", Unit::Number),
+        plot: Plot::Series(series),
+        equal_aspect: false,
+        markers: Vec::new(),
+        notes,
+    }
+}
+
+/// Where the rays reached detector `detector`: (x, y) in its frame (mm) and power (W).
+fn hits_on(trace: &SceneTrace, detector: usize) -> Vec<((f64, f64), f64)> {
+    trace
+        .records
+        .iter()
+        .filter_map(|r| match r.end {
+            End::Detected { detector: hit, .. } if hit == detector => {
+                r.detector_point.map(|p| (p, r.ray.power))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rays' typical spacing (mm): the median distance from a hit to its nearest
+/// neighbour, over at most 400 hits spread through the list. 0 for fewer than two.
+pub fn ray_spacing(hits: &[((f64, f64), f64)]) -> f64 {
+    if hits.len() < 2 {
+        return 0.0;
+    }
+    let step = hits.len().div_ceil(400);
+    let mut nearest: Vec<f64> = hits
+        .iter()
+        .enumerate()
+        .step_by(step)
+        .map(|(i, ((x, y), _))| {
+            hits.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, ((u, v), _))| (u - x).hypot(v - y))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    nearest.sort_by(f64::total_cmp);
+    nearest[nearest.len() / 2]
+}
+
+/// Irradiance (W/mm²) over a detector of `size` (mm) in `pixels`, each hit's power spread
+/// as a Gaussian of standard deviation `sigma` (mm) evaluated at the pixel centres within
+/// 4 σ (beyond, exp(−8) ≈ 3e-4 of its peak), and scaled so that its share on the detector adds up to its power: the total is the
+/// rays' exactly. A Gaussian narrower than the pixels puts the hit in its own pixel.
+pub fn spread(
+    hits: &[((f64, f64), f64)],
+    size: (f64, f64),
+    pixels: (usize, usize),
+    sigma: f64,
+) -> Vec<f64> {
+    let (nx, ny) = pixels;
+    let (dx, dy) = (size.0 / nx as f64, size.1 / ny as f64);
+    let area = dx * dy;
+    let mut values = vec![0.0; nx * ny];
+    let centre = |k: usize, d: f64, extent: f64| -extent / 2.0 + (k as f64 + 0.5) * d;
+    let index = |v: f64, d: f64, extent: f64, n: usize| {
+        (((v + extent / 2.0) / d).floor() as isize).clamp(0, n as isize - 1) as usize
+    };
+    let mut weights: Vec<(usize, f64)> = Vec::new();
+    for &((x, y), w) in hits {
+        weights.clear();
+        if sigma > 0.0 {
+            let reach = 4.0 * sigma;
+            let (c0, c1) = (
+                index(x - reach, dx, size.0, nx),
+                index(x + reach, dx, size.0, nx),
+            );
+            let (r0, r1) = (
+                index(y - reach, dy, size.1, ny),
+                index(y + reach, dy, size.1, ny),
+            );
+            for row in r0..=r1 {
+                for column in c0..=c1 {
+                    let (u, v) = (centre(column, dx, size.0) - x, centre(row, dy, size.1) - y);
+                    let r2 = u * u + v * v;
+                    if r2 <= reach * reach {
+                        weights.push((row * nx + column, (-r2 / (2.0 * sigma * sigma)).exp()));
+                    }
+                }
+            }
+        }
+        let total: f64 = weights.iter().map(|p| p.1).sum();
+        if total > 0.0 {
+            for &(k, g) in &weights {
+                values[k] += w * g / total / area;
+            }
+        } else {
+            values[index(y, dy, size.1, ny) * nx + index(x, dx, size.0, nx)] += w / area;
+        }
+    }
+    values
+}
+
+/// How wide a ray is spread, as a share of the rays' spacing: rays on a grid of spacing a
+/// spread as Gaussians of σ = 0.7 a add up to an even irradiance within about
+/// 2 exp(−2π² · 0.49) ≈ 1e-4 (the grid's first Fourier term), while an edge blurs by
+/// about σ.
+pub const SPREAD: f64 = 0.7;
+
+/// The irradiance on detector `detector`. Smoothed (`smooth`): each ray's power spread as a
+/// Gaussian of [`SPREAD`] times the rays' typical spacing (at least half a pixel), so that the map shows
+/// the beam's shape rather than which pixels a ray happened to hit; its total stays the
+/// detected power. Otherwise pixel by pixel, as counted.
+pub fn irradiance(
+    scene: &Scene,
+    trace: &SceneTrace,
+    detector: usize,
+    smooth: bool,
+) -> Option<Graph> {
     let d = scene.detectors.get(detector)?;
     let result = trace.detectors.get(detector)?;
     let (columns, rows) = d.pixels;
     let (width, height) = d.size;
+    let mut notes = vec![format!("{:.6} W on {} rays", result.power, result.rays)];
+    let values = if smooth {
+        let hits = hits_on(trace, detector);
+        let pixel = (width / columns as f64).min(height / rows as f64);
+        let sigma = (SPREAD * ray_spacing(&hits)).max(0.5 * pixel);
+        notes.push(format!(
+            "smoothed: each ray spread over a Gaussian of σ = {:.4} µm (0.7 of the rays' spacing, at least half a pixel)",
+            sigma * 1e3
+        ));
+        spread(&hits, d.size, d.pixels, sigma)
+    } else {
+        notes.push("pixel by pixel, as the rays fell".into());
+        // W/m² to W/mm².
+        result.irradiance.iter().map(|v| v * 1e-6).collect()
+    };
     Some(Graph {
         title: format!("Irradiance on `{}`", d.id),
         x: Axis::new("x", Unit::Length),
@@ -1534,14 +1708,13 @@ pub fn irradiance(scene: &Scene, trace: &SceneTrace, detector: usize) -> Option<
             rows,
             x: (-width / 2.0, width / 2.0),
             y: (-height / 2.0, height / 2.0),
-            // W/m² to W/mm².
-            values: result.irradiance.iter().map(|v| v * 1e-6).collect(),
+            values,
             value: Axis::new("irradiance", Unit::Irradiance),
             colours: ColourScale::Sequential,
         }),
         equal_aspect: true,
         markers: Vec::new(),
-        notes: vec![format!("{:.6} W on {} rays", result.power, result.rays)],
+        notes,
     })
 }
 
@@ -1568,6 +1741,60 @@ mod tests {
             markers: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_spread_keeps_the_power_and_fills_an_even_beam_evenly() {
+        // An evenly filled disc of radius 4 mm sampled on a square grid of 0.25 mm (4 W in
+        // all), on a 20 mm detector of 200 × 200 pixels (0.1 mm): binned, a pixel holds a
+        // ray or none; spread over σ = 0.7 of the spacing, the inside is even to 0.1 %.
+        let mut hits = Vec::new();
+        let step = 0.25;
+        for i in -20..=20 {
+            for j in -20..=20 {
+                let (x, y) = (f64::from(i) * step, f64::from(j) * step);
+                if x.hypot(y) <= 4.0 {
+                    hits.push(((x, y), 1.0));
+                }
+            }
+        }
+        let total = hits.len() as f64;
+        let hits: Vec<((f64, f64), f64)> =
+            hits.into_iter().map(|(p, _)| (p, 4.0 / total)).collect();
+        assert!((ray_spacing(&hits) - step).abs() < 1e-12);
+        let size = (20.0, 20.0);
+        let values = spread(&hits, size, (200, 200), SPREAD * step);
+        let area = 0.1 * 0.1;
+        let sum: f64 = values.iter().map(|v| v * area).sum();
+        assert!((sum - 4.0).abs() < 1e-12, "{sum}");
+        // Inside 3 mm: the mean irradiance of the samples, P / (N step²).
+        let expected = 4.0 / (total * step * step);
+        let inside: Vec<f64> = (0..200 * 200)
+            .filter(|k| {
+                let (x, y) = (
+                    -10.0 + (f64::from((k % 200) as u32) + 0.5) * 0.1,
+                    -10.0 + (f64::from((k / 200) as u32) + 0.5) * 0.1,
+                );
+                x.hypot(y) < 3.0
+            })
+            .map(|k| values[k])
+            .collect();
+        for v in &inside {
+            assert!((v / expected - 1.0).abs() < 1e-3, "{v} against {expected}");
+        }
+        // Binned (σ 0), most of those pixels are empty and the rest hold one ray each.
+        let binned = spread(&hits, size, (200, 200), 0.0);
+        let empty = inside.len()
+            - (0..200 * 200)
+                .filter(|&k| binned[k] > 0.0)
+                .count()
+                .min(inside.len());
+        assert!(empty > inside.len() / 2, "{empty} of {}", inside.len());
+        let sum: f64 = binned.iter().map(|v| v * area).sum();
+        assert!((sum - 4.0).abs() < 1e-12);
+        // A ray near the edge keeps all of its power on the detector.
+        let edge = spread(&[((9.95, 0.0), 2.0)], size, (200, 200), 0.3);
+        assert!((edge.iter().map(|v| v * area).sum::<f64>() - 2.0).abs() < 1e-12);
     }
 
     #[test]

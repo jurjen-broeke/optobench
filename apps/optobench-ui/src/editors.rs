@@ -25,6 +25,8 @@ pub fn selector(table: &str, entry: &Value, index: usize) -> Value {
 pub struct Drafts {
     numbers: HashMap<String, f64>,
     texts: HashMap<String, String>,
+    /// Values of forms that are not in the design yet (a test dye's), kept as typed.
+    kept: HashMap<String, f64>,
 }
 
 impl Drafts {
@@ -32,6 +34,16 @@ impl Drafts {
     pub fn clear(&mut self) {
         self.numbers.clear();
         self.texts.clear();
+    }
+
+    /// A form's value kept as typed, if one was.
+    pub fn kept(&self, path: &str) -> Option<f64> {
+        self.kept.get(path).copied()
+    }
+
+    /// Keeps a form's value as typed.
+    pub fn keep(&mut self, path: &str, value: f64) {
+        self.kept.insert(path.to_owned(), value);
     }
 
     /// Sets a text being typed or chosen, as a test would by hand.
@@ -63,6 +75,7 @@ fn choices(table: &str, key: &str) -> Option<&'static [&'static str]> {
             "backscatter",
         ]),
         ("proxy", "kind") => Some(&["plate", "tube"]),
+        ("light_path", "purpose") => Some(&["image", "stimulate"]),
         _ => None,
     }
 }
@@ -160,13 +173,19 @@ fn field(
             });
         return chosen.filter(|c| c != value);
     }
-    // A filter's or beamsplitter's curve: one of the imported filters'.
-    if let (true, Some(current)) = (key == "curve" && table == "element", value.as_str()) {
+    // A filter's or beamsplitter's curve: one of the imported filters'; an actuator's, one
+    // of the imported action spectra.
+    let kind = match table {
+        "element" => Some("filter"),
+        "actuator" => Some("actuator"),
+        _ => None,
+    };
+    if let (Some(kind), true, Some(current)) = (kind, key == "curve", value.as_str()) {
         let mut chosen = None;
         egui::ComboBox::from_id_salt(path)
             .selected_text(current)
             .show_ui(ui, |ui| {
-                for name in context.curves_of("filter") {
+                for name in context.curves_of(kind) {
                     if ui.selectable_label(name == current, name).clicked() {
                         chosen = Some(json!(name));
                     }
@@ -254,6 +273,10 @@ pub struct Context {
     pub finding: bool,
     /// The imported curves by kind: (`filter`, `source`, `detector`, `actuator`, names).
     pub curves: Vec<(String, String)>,
+    /// The sources' ids, those turned off too, for light paths (M22c).
+    pub sources: Vec<String>,
+    /// The design's `[[fluorophore]]` entries, for a sample's dyes (M22c).
+    pub fluorophores: Vec<Value>,
 }
 
 /// A mount an item can name: its id (the file's) or key (the library's), where its
@@ -461,6 +484,18 @@ impl Context {
             clearances: std::collections::BTreeMap::new(),
             finding: false,
             curves: Vec::new(),
+            sources: design["source"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|d| d["id"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            fluorophores: design["fluorophore"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -1212,6 +1247,9 @@ pub fn entry(
     if table == "cube" {
         operations.extend(cube_optics(ui, &base, &target, entry, context));
     }
+    if table == "light_path" {
+        operations.extend(light_path_editor(ui, &target, entry, context));
+    }
     // On a table layout the height is the position's Z.
     let shown_as_z = context.pitch.is_some() && entry["hole"].is_array();
     egui::Grid::new(format!("entry-{base}"))
@@ -1244,6 +1282,7 @@ pub fn entry(
                     ]
                     .contains(&key.as_str()),
                     "cube" => ["exciter", "beamsplitter", "emitter"].contains(&key.as_str()),
+                    "light_path" => ["sources", "detectors"].contains(&key.as_str()),
                     _ => false,
                 };
                 if own {
@@ -1291,6 +1330,13 @@ pub fn entry(
                 ui.end_row();
             }
         });
+    // A sample's dyes (M22c).
+    if table == "element" && entry["kind"] == "sample" {
+        if let Some(id) = entry["id"].as_str() {
+            ui.add_space(6.0);
+            operations.extend(fluorescence_editor(ui, drafts, &base, id, entry, context));
+        }
+    }
     // What an objective's values give (M22a), to read.
     if let Some(o) = objective {
         let shown = |key: &str| o[key].as_f64().map_or("—".into(), |v| format!("{v:.3} mm"));
@@ -1358,6 +1404,249 @@ pub fn entry(
     }
     operations
 }
+
+/// A light path's sources (those turned off too) and, for an imaging path, its detectors,
+/// as check boxes (M22c): none checked means every detector.
+fn light_path_editor(ui: &mut Ui, target: &Value, entry: &Value, context: &Context) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let listed = |key: &str| -> Vec<String> {
+        entry[key]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut set = |key: &str, list: Vec<String>| {
+        let mut op = target.clone();
+        if list.is_empty() {
+            op["op"] = json!("unset");
+            op["key"] = json!(key);
+        } else {
+            op["op"] = json!("set");
+            op["key"] = json!(key);
+            op["value"] = json!(list);
+        }
+        operations.push(op);
+    };
+    let sources = listed("sources");
+    ui.label(RichText::new("sources on together").color(DARK.text_dim));
+    ui.horizontal_wrapped(|ui| {
+        for id in &context.sources {
+            let mut on = sources.contains(id);
+            if ui.checkbox(&mut on, id).changed() {
+                let list: Vec<String> = context
+                    .sources
+                    .iter()
+                    .filter(|s| if *s == id { on } else { sources.contains(s) })
+                    .cloned()
+                    .collect();
+                if !list.is_empty() {
+                    set("sources", list);
+                }
+            }
+        }
+    });
+    if entry["purpose"] == "image" {
+        let detectors = listed("detectors");
+        ui.label(RichText::new("imaged on (none: every detector)").color(DARK.text_dim));
+        ui.horizontal_wrapped(|ui| {
+            for id in &context.detectors {
+                let mut on = detectors.contains(id);
+                if ui.checkbox(&mut on, id).changed() {
+                    let list: Vec<String> = context
+                        .detectors
+                        .iter()
+                        .filter(|d| if *d == id { on } else { detectors.contains(d) })
+                        .cloned()
+                        .collect();
+                    set("detectors", list);
+                }
+            }
+        });
+    }
+    operations
+}
+
+/// A sample's dyes (M22c): those in it, with their concentration in each layer; the
+/// design's other dyes to add to it; a made-up test dye of Gaussian excitation and emission;
+/// and a dye imported from a file (the window's `import-dye` request).
+fn fluorescence_editor(
+    ui: &mut Ui,
+    drafts: &mut Drafts,
+    base: &str,
+    sample: &str,
+    entry: &Value,
+    context: &Context,
+) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let layers = entry["layers"].as_array().map_or(1, Vec::len).max(1);
+    let set_concentrations = |dye: &str, list: Vec<Value>| {
+        if list.is_empty() {
+            json!({ "op": "unset", "table": "fluorophore", "id": dye, "key": "concentrations" })
+        } else {
+            json!({ "op": "set", "table": "fluorophore", "id": dye, "key": "concentrations", "value": list })
+        }
+    };
+    ui.label(RichText::new("Fluorescence").strong());
+    let mut others = Vec::new();
+    egui::Grid::new(format!("{base}/dyes"))
+        .num_columns(4)
+        .spacing([8.0, 3.0])
+        .show(ui, |ui| {
+            for dye in &context.fluorophores {
+                let Some(id) = dye["id"].as_str() else {
+                    continue;
+                };
+                let all: Vec<Value> = dye["concentrations"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let here: Vec<(usize, &Value)> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c["sample"] == sample)
+                    .collect();
+                if here.is_empty() {
+                    others.push(id.to_owned());
+                    continue;
+                }
+                for (k, c) in here {
+                    let layer = c["layer"].as_u64().unwrap_or(1);
+                    let label = if dye["gaussian"].is_object() {
+                        format!("{id} (test dye)")
+                    } else {
+                        id.to_owned()
+                    };
+                    ui.label(label);
+                    ui.label(RichText::new(format!("layer {layer}")).color(DARK.text_dim));
+                    let now = c["micromolar"].as_f64().unwrap_or(0.0);
+                    if let Some(v) = number(ui, drafts, &format!("{base}/dyes/{id}/{k}"), now) {
+                        if v >= 0.0 {
+                            let mut list = all.clone();
+                            list[k]["micromolar"] = tidy(v);
+                            operations.push(set_concentrations(id, list));
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("µM").color(DARK.text_dim).size(11.0));
+                        if ui
+                            .small_button("Take out")
+                            .on_hover_text(
+                                "Take this dye out of this layer (it stays in the design)",
+                            )
+                            .clicked()
+                        {
+                            let mut list = all.clone();
+                            list.remove(k);
+                            operations.push(set_concentrations(id, list));
+                        }
+                    });
+                    ui.end_row();
+                }
+            }
+        });
+    // The design's other dyes, into the last layer (water under a cover glass) at 1 µM.
+    for id in others {
+        if ui
+            .small_button(format!("Add {id}"))
+            .on_hover_text("Put this dye in the sample's last layer at 1 µM; change it above")
+            .clicked()
+        {
+            let dye = context
+                .fluorophores
+                .iter()
+                .find(|d| d["id"] == id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let mut list: Vec<Value> = dye["concentrations"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            list.push(json!({ "sample": sample, "layer": layers, "micromolar": 1.0 }));
+            operations.push(set_concentrations(&id, list));
+        }
+    }
+    // A made-up test dye.
+    egui::CollapsingHeader::new("Add a test dye")
+        .id_salt(format!("{base}/test-dye"))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Made up, to try a filter set: excitation and emission as Gaussians")
+                    .color(DARK.text_dim)
+                    .size(11.0),
+            );
+            let mut value = |ui: &mut Ui, key: &str, label: &str, unit: &str, start: f64| {
+                ui.label(RichText::new(label).color(DARK.text_dim));
+                let path = format!("{base}/test-dye/{key}");
+                let now = drafts.kept(&path).unwrap_or(start);
+                if let Some(v) = number(ui, drafts, &path, now) {
+                    drafts.keep(&path, v);
+                }
+                ui.label(RichText::new(unit).color(DARK.text_dim).size(11.0));
+                ui.end_row();
+                drafts.kept(&path).unwrap_or(start)
+            };
+            let mut values = Vec::new();
+            egui::Grid::new(format!("{base}/test-dye-grid"))
+                .num_columns(3)
+                .spacing([8.0, 3.0])
+                .show(ui, |ui| {
+                    for (key, label, unit, start) in TEST_DYE {
+                        values.push(value(ui, key, label, unit, *start));
+                    }
+                });
+            if ui
+                .button("Add the test dye")
+                .on_hover_text("A [[fluorophore]] with `gaussian` excitation and emission, in the sample's last layer")
+                .clicked()
+            {
+                let taken = |id: &str| context.fluorophores.iter().any(|d| d["id"] == id);
+                let id = (1..)
+                    .map(|k| if k == 1 { "test".to_owned() } else { format!("test{k}") })
+                    .find(|id| !taken(id))
+                    .unwrap_or_default();
+                let v = |k: usize| tidy(values[k]);
+                operations.push(json!({
+                    "op": "add",
+                    "table": "fluorophore",
+                    "entry": [
+                        ["id", id],
+                        ["gaussian", { "excitation_nm": [v(0), v(1)], "emission_nm": [v(2), v(3)] }],
+                        ["quantum_yield", v(4)],
+                        ["extinction_coefficient", v(5)],
+                        ["concentrations", [{ "sample": sample, "layer": layers, "micromolar": v(6) }]],
+                    ],
+                }));
+            }
+        });
+    if ui
+        .small_button("Import a dye…")
+        .on_hover_text("An FPbase spectra file (JSON), or a table of spectra, added to the design and to this sample")
+        .clicked()
+    {
+        operations.push(json!({ "op": "import-dye", "sample": sample, "layer": layers }));
+    }
+    operations
+}
+
+/// The test dye's values: key, label, unit and where they start.
+const TEST_DYE: &[(&str, &str, &str, f64)] = &[
+    ("excitation_peak", "excitation peak", "nm", 488.0),
+    ("excitation_width", "excitation FWHM", "nm", 30.0),
+    ("emission_peak", "emission peak", "nm", 515.0),
+    ("emission_width", "emission FWHM", "nm", 40.0),
+    ("quantum_yield", "quantum yield", "", 0.8),
+    (
+        "extinction",
+        "extinction at the peak",
+        "L/(mol cm)",
+        50000.0,
+    ),
+    ("micromolar", "concentration", "µM", 1.0),
+];
 
 /// How a source's rays are coloured (`ray_colour`, M22b): by how each ended (the
 /// default, not written) or by its wavelength.

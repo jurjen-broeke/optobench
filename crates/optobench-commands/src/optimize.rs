@@ -37,6 +37,9 @@ fn term_json(merit: &Merit, start: &[f64], end: &[f64]) -> Value {
         Term::Power => "fraction",
         Term::Backscatter => "%",
         Term::Headroom => "half range",
+        // Where the design stands over now: below 1 is better (M22c).
+        Term::Signal { .. } => "start ÷ now",
+        Term::Irradiance { .. } => "√(start ÷ now)",
     };
     json!({
         "kind": merit.term.name(),
@@ -205,11 +208,42 @@ pub(crate) fn optimize(parameters: &Parameters) -> Result<Value, CommandError> {
             entry
         })
         .collect();
-    let terms: Vec<Value> = merit
+    let mut terms: Vec<Value> = merit
         .iter()
         .zip(&result.terms)
         .map(|(m, (a, b))| term_json(m, a, b))
         .collect();
+    // What a signal or irradiance term measures, where the design stands and where the
+    // optimiser ends (M22c): photons/s, W/mm².
+    if merit
+        .iter()
+        .any(|m| matches!(m.term, Term::Signal { .. } | Term::Irradiance { .. }))
+    {
+        let ended = scene
+            .moved(&result.end())
+            .map_err(|e| failed(format!("{path}: {e}")))?;
+        let measure = |s: &optobench_scene::Scene| -> Result<Vec<Option<f64>>, CommandError> {
+            let traced = s.trace().map_err(|e| failed(format!("{path}: {e}")))?;
+            merit
+                .iter()
+                .map(|m| {
+                    optobench_optimize::value(m, s, &traced)
+                        .map_err(|e| failed(format!("{path}: {e}")))
+                })
+                .collect()
+        };
+        let (before, after) = (measure(&scene)?, measure(&ended)?);
+        for ((term, m), (a, b)) in terms.iter_mut().zip(&merit).zip(before.iter().zip(&after)) {
+            if let (Some(a), Some(b)) = (a, b) {
+                term["value_unit"] = json!(match m.term {
+                    Term::Signal { .. } => "photons/s",
+                    _ => "W/mm²",
+                });
+                term["start_value"] = json!(a);
+                term["end_value"] = json!(b);
+            }
+        }
+    }
     let mut written = Value::Null;
     if let Some(parameter) = parameters.get("report") {
         if let Some((json_path, md_path)) =
