@@ -213,8 +213,11 @@ pub struct RayPath {
     pub generation: u64,
     /// Its vacuum wavelength (µm): a band's middle, for one that carries a spectrum.
     pub wavelength: f64,
-    /// The source it comes from (its id; M22b).
+    /// The source it comes from (its id; M22b). For a dye's light, the source that
+    /// excites it.
     pub source: String,
+    /// For light a dye gives off, the dye's id (M24); empty for a source's own.
+    pub emission: String,
 }
 
 /// The last trace.
@@ -333,6 +336,7 @@ impl Trace {
                         generation: r["generation"].as_u64().unwrap_or(0),
                         wavelength: r["wavelength_um"].as_f64().unwrap_or(0.55),
                         source: text(r, "source"),
+                        emission: text(r, "emission"),
                     })
                     .collect()
             })
@@ -441,6 +445,8 @@ pub struct Document {
     /// The space found around free DOFs (`clearance`'s entries, by DOF name), until the
     /// design changes.
     pub clearances: std::collections::BTreeMap<String, Value>,
+    /// Which DOFs Optimise moves (M24): `all`, `focus` or `alignment`.
+    pub optimise_only: &'static str,
     /// What the next run follows (for the runs strip).
     changed: String,
     undoing: bool,
@@ -476,6 +482,7 @@ impl Document {
             live_step: None,
             live_moves: Value::Null,
             clearances: std::collections::BTreeMap::new(),
+            optimise_only: "all",
             changed: "opened".into(),
             undoing: false,
             repaint,
@@ -542,7 +549,7 @@ impl Document {
         match command {
             "view" => Ok(json!({ "path": path, "max_points": 24, "mesh": true })),
             "trace" => Ok(json!({ "path": path, "ray_paths": RAYS_DRAWN })),
-            "optimize" => Ok(json!({ "path": path, "report": true })),
+            "optimize" => Ok(json!({ "path": path, "report": true, "only": self.optimise_only })),
             "bodies" | "embed" | "export-placements" => {
                 if command == "bodies" {
                     let step = self.path.with_extension("step");
@@ -792,17 +799,22 @@ impl Document {
                         )
                     })
                     .collect();
+                // Focus or alignment alone (M24).
+                let only = match value["only"].as_str() {
+                    Some(o @ ("focus" | "alignment")) => format!(" ({o} only)"),
+                    _ => String::new(),
+                };
                 self.messages.push(Message {
                     error: false,
                     text: if stages.is_empty() {
                         format!(
-                            "Optimised: merit {:.3e} to {:.3e}; Apply writes the values",
+                            "Optimised{only}: merit {:.3e} to {:.3e}; Apply writes the values",
                             cost("start"),
                             cost("end")
                         )
                     } else {
                         format!(
-                            "Optimised in two stages: {}; Apply writes the values",
+                            "Optimised{only} in two stages: {}; Apply writes the values",
                             stages.join(", then ")
                         )
                     },
@@ -1124,6 +1136,7 @@ mod tests {
             live_step: None,
             live_moves: Value::Null,
             clearances: std::collections::BTreeMap::new(),
+            optimise_only: "all",
             changed: String::new(),
             undoing: false,
             repaint: std::sync::Arc::new(|| {}),

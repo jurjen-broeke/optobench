@@ -5,7 +5,8 @@
 //! - [`lm`]: the Levenberg–Marquardt method with bounds, on any residuals.
 //! - [`Term`] and [`Merit`]: what alignment means, as residuals from a traced scene:
 //!   focus, centring, pointing, collimation, diameter, power, backscatter, and the
-//!   fluorescence signal and the irradiance in a sample (M22c), which are maximised.
+//!   fluorescence signal and the irradiance in a sample (M22c), which are maximised, and
+//!   an objective's back aperture filled (M24).
 //! - [`optimise`]: the free DOFs of a scene (neither locked nor coupled) that minimise a
 //!   merit.
 
@@ -88,6 +89,17 @@ pub enum Term {
         /// The irradiance it is compared with (W/mm²); 0 until [`prepare`]d.
         per: f64,
     },
+    /// An objective's back aperture filled to `target` (M24): the beam's diameter in its
+    /// pupil plane over the back aperture's, in % (`optobench_analysis::backfill`).
+    /// Residual: fill − target, in %. Measured at the objective, not at a detector.
+    Backfill {
+        /// The objective's id.
+        objective: String,
+        /// The source whose light is measured; every source together when `None`.
+        source: Option<String>,
+        /// The wanted fill (%): 100 fills the aperture.
+        target: f64,
+    },
 }
 
 impl Term {
@@ -104,6 +116,7 @@ impl Term {
             Term::Headroom => "headroom",
             Term::Signal { .. } => "signal",
             Term::Irradiance { .. } => "irradiance",
+            Term::Backfill { .. } => "backfill",
         }
     }
 }
@@ -295,6 +308,21 @@ pub fn residuals(
                         _ => (per / v).sqrt(),
                     }]);
                 }
+                Term::Backfill {
+                    objective,
+                    source,
+                    target,
+                } => {
+                    let built = scene.build().map_err(|e| e.to_string())?;
+                    let b = optobench_analysis::backfill::measure(
+                        scene,
+                        &built,
+                        traced,
+                        objective,
+                        source.as_deref(),
+                    )?;
+                    return Ok(vec![100.0 * b.fill - target]);
+                }
                 _ => {}
             }
             let d = traced
@@ -319,7 +347,10 @@ pub fn residuals(
                 Term::Diameter { target } => {
                     vec![DIAMETER_PER_RMS_RADIUS * d.direct_rms_radius - target]
                 }
-                Term::Headroom | Term::Signal { .. } | Term::Irradiance { .. } => Vec::new(),
+                Term::Headroom
+                | Term::Signal { .. }
+                | Term::Irradiance { .. }
+                | Term::Backfill { .. } => Vec::new(),
                 Term::Backscatter if d.returning => {
                     if d.through <= 0.0 {
                         return Err(format!(
@@ -445,6 +476,63 @@ pub fn optimise(
         terms: before.into_iter().zip(after).collect(),
         outcome,
     })
+}
+
+/// Which degrees of freedom Optimise may move (M24): to focus, then to align, each on its
+/// own (`Scene::focuses`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Moves {
+    /// Every free DOF.
+    #[default]
+    All,
+    /// Only those that focus: slides along an item's optical axis, correction collars.
+    Focus,
+    /// Only those that align: every other DOF.
+    Alignment,
+}
+
+impl Moves {
+    /// From its name in parameters: `all`, `focus` or `alignment`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Moves::All),
+            "focus" => Some(Moves::Focus),
+            "alignment" => Some(Moves::Alignment),
+            _ => None,
+        }
+    }
+
+    /// Its name in parameters and reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Moves::All => "all",
+            Moves::Focus => "focus",
+            Moves::Alignment => "alignment",
+        }
+    }
+}
+
+/// `scene` with every free DOF that `moves` leaves out locked where it stands, so that
+/// Optimise moves only the others. An error when none of those is free.
+pub fn only(scene: &Scene, moves: Moves) -> Result<Scene, String> {
+    if moves == Moves::All {
+        return Ok(scene.clone());
+    }
+    let wanted = |d: &optobench_scene::dof::Dof| scene.focuses(d) == (moves == Moves::Focus);
+    let mut out = scene.clone();
+    for d in &mut out.dofs {
+        if !wanted(d) {
+            d.locked = true;
+        }
+    }
+    if out.dofs.iter().all(|d| d.locked || d.follows.is_some()) {
+        return Err(match moves {
+            Moves::Focus => "no free degree of freedom focuses: give an item a slide along its own axis (or an objective a collar)",
+            _ => "no free degree of freedom aligns: give an item a slide across its axis or a tilt",
+        }
+        .into());
+    }
+    Ok(out)
 }
 
 /// One stage of [`optimise_in_stages`]: which DOFs it moved, and its result.

@@ -35,7 +35,7 @@ fn term_json(merit: &Merit, start: &[f64], end: &[f64]) -> Value {
         Term::Pointing { .. } | Term::Collimation => "mrad",
         Term::Diameter { .. } => "mm",
         Term::Power => "fraction",
-        Term::Backscatter => "%",
+        Term::Backscatter | Term::Backfill { .. } => "%",
         Term::Headroom => "half range",
         // Where the design stands over now: below 1 is better (M22c).
         Term::Signal { .. } => "start ÷ now",
@@ -103,7 +103,9 @@ pub(crate) fn room(
 /// design as `<design>.moves.json` and `.moves.md`; or a path stem), `headroom_warning`
 /// (the share of its travel towards one end beyond which an adjuster is off-centre,
 /// default 0.5), `small_range_mm` (slides adjusting this little or less either way are
-/// warned about before anything else, default 1) and `data_directory`. Returns each free DOF's start and suggested value,
+/// warned about before anything else, default 1), `only` (M24: `focus` to move only the
+/// DOFs that focus, `alignment` only the others, `all` by default; the rest are held where
+/// they stand) and `data_directory`. Returns each free DOF's start and suggested value,
 /// its adjustment room where it has a range, warnings for adjusters off-centre or at a
 /// limit, and every merit term before and after. A design with free DOFs (rough
 /// placements, `range = "free"`) is optimised in two stages (`stages`): the free DOFs,
@@ -123,6 +125,7 @@ pub(crate) fn optimize(parameters: &Parameters) -> Result<Value, CommandError> {
             "data_directory",
             "step",
             "moves",
+            "only",
         ],
     )?;
     let small = crate::trace::small_range(parameters)?;
@@ -153,6 +156,21 @@ pub(crate) fn optimize(parameters: &Parameters) -> Result<Value, CommandError> {
     let scene = scene
         .moved(&start)
         .map_err(|e| failed(format!("{path}: {e}")))?;
+    // To focus or to align alone (M24): the other DOFs held where they stand.
+    let only = match parameters.get("only") {
+        None => optobench_optimize::Moves::All,
+        Some(v) => v
+            .as_str()
+            .and_then(optobench_optimize::Moves::from_name)
+            .ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::InvalidParameters,
+                    "`only` is \"all\", \"focus\" or \"alignment\"",
+                )
+            })?,
+    };
+    let scene =
+        optobench_optimize::only(&scene, only).map_err(|e| failed(format!("{path}: {e}")))?;
     let mut options = lm::Options::default();
     if let Some(n) = parameters.get("max_iterations") {
         options.max_iterations = n.as_u64().filter(|n| *n > 0).ok_or_else(|| {
@@ -280,6 +298,7 @@ pub(crate) fn optimize(parameters: &Parameters) -> Result<Value, CommandError> {
         "cost": { "start": result.outcome.start_cost, "end": result.outcome.cost },
         "converged": result.outcome.converged,
         "stages": stages,
+        "only": only.name(),
         "iterations": result.outcome.iterations,
         "history": result.outcome.history,
         "traces": result.outcome.evaluations,

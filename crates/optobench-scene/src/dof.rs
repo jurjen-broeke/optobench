@@ -72,6 +72,11 @@ impl Motion {
     }
 }
 
+/// How far a slide's axis may be from its item's optical axis and still focus it
+/// ([`Scene::focuses`], M24): wide enough that the item's own tilt does not matter, narrow
+/// enough that no slide across the axis counts.
+pub const FOCUS_ANGLE_DEG: f64 = 10.0;
+
 /// What a DOF moves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -239,6 +244,32 @@ impl Scene {
                 })
         };
         chain(to) * chain(from).inverse()
+    }
+
+    /// Whether `dof` focuses rather than aligns (M24): a slide along its item's optical
+    /// axis (its local +z, within [`FOCUS_ANGLE_DEG`]), or an objective's correction
+    /// collar. Every other DOF aligns: slides across the axis, tilts, an iris's opening, and
+    /// whatever moves a CAD occurrence, which has no optical axis of its own.
+    pub fn focuses(&self, dof: &Dof) -> bool {
+        match dof.motion {
+            Motion::Collar => true,
+            Motion::Slide { axis } => self
+                .optical_axis(&dof.target)
+                .is_some_and(|z| axis.dot(z).abs() >= FOCUS_ANGLE_DEG.to_radians().cos()),
+            Motion::Tilt { .. } | Motion::Opening => false,
+        }
+    }
+
+    /// The optical axis (local +z, scene frame) of what `target` moves, where it has one.
+    fn optical_axis(&self, target: &Target) -> Option<Vec3> {
+        let frame = match target {
+            Target::Element(id) => self.elements.iter().find(|e| &e.id == id)?.frame,
+            Target::Source(id) => self.sources.iter().find(|s| &s.id == id)?.frame,
+            Target::Detector(id) => self.detectors.iter().find(|d| &d.id == id)?.frame,
+            Target::Proxy(id) => self.proxies.iter().find(|p| &p.id == id)?.frame,
+            Target::Occurrence(_) => return None,
+        };
+        Some(frame.axes()[2])
     }
 
     /// The items some DOF moves, each once, in the order their first DOF is listed.
