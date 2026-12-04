@@ -530,6 +530,25 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
     if let Some(irises) = crate::irises::alignment(&source, &scene, &built, &traced) {
         result["alignment_irises"] = irises;
     }
+    // How each source fills each objective's back aperture (M24).
+    let fills = optobench_analysis::backfill::backfill(&scene, &built, &traced);
+    if !fills.is_empty() {
+        result["backfill"] = json!(
+            fills
+                .iter()
+                .map(|b| json!({
+                    "objective": b.objective,
+                    "source": b.source,
+                    "fill_percent": 100.0 * b.fill,
+                    "beam_diameter_mm": b.diameter,
+                    "back_aperture_mm": b.back_aperture,
+                    "inside_share": b.inside,
+                    "offset_mm": b.offset,
+                    "power_w": b.power,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
     if ledger.unfollowed > 0.0 {
         result["ledger"]["unfollowed_w"] = json!(ledger.unfollowed);
     }
@@ -543,7 +562,11 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
                 "`ray_paths` must be a whole number",
             )
         })? as usize;
-        result["ray_paths"] = ray_paths(&scene, &traced, n);
+        let mut paths = ray_paths(&scene, &traced, n);
+        if let Some(list) = paths.as_array_mut() {
+            list.extend(emission_paths(&scene));
+        }
+        result["ray_paths"] = paths;
     }
     if let Some(output) = text(parameters, "svg")? {
         let drawing = svg::layout(&scene, &built, &traced, view, rays_drawn);
@@ -581,43 +604,101 @@ fn point(p: optobench_math::Vec3) -> Value {
     json!([round(p.x), round(p.y), round(p.z)])
 }
 
-/// The first `n` rays' paths, main paths first: points (mm), how each ended, its power
-/// and, for a ray that left the scene, its last direction; and the source it comes from.
+/// `n` rays' paths, shared out between the sources (M24): each source in turn gives its
+/// next ray, main paths before split-off ones, until `n` are taken or none are left, so
+/// every source is drawn however many rays the one before it launched. Per ray: points
+/// (mm), how it ended, its power and, for a ray that left the scene, its last direction;
+/// and the source it comes from.
 fn ray_paths(
     scene: &optobench_scene::Scene,
     traced: &optobench_scene::SceneTrace,
     n: usize,
 ) -> Value {
-    use optobench_trace::nonsequential::End;
     let owners = scene.launch_sources();
-    let mut order: Vec<&optobench_trace::nonsequential::RayRecord> =
-        traced.records.iter().collect();
-    order.sort_by_key(|r| r.generation);
+    let mut by_source: Vec<Vec<&optobench_trace::nonsequential::RayRecord>> =
+        vec![Vec::new(); scene.sources.len().max(1)];
+    for r in &traced.records {
+        let last = by_source.len() - 1;
+        let k = owners.get(r.launch).copied().unwrap_or(0).min(last);
+        by_source[k].push(r);
+    }
+    for list in &mut by_source {
+        list.sort_by_key(|r| r.generation);
+    }
+    let mut order = Vec::with_capacity(n.min(traced.records.len()));
+    let mut next = vec![0usize; by_source.len()];
+    while order.len() < n {
+        let before = order.len();
+        for (k, list) in by_source.iter().enumerate() {
+            if order.len() < n {
+                if let Some(r) = list.get(next[k]) {
+                    order.push(*r);
+                    next[k] += 1;
+                }
+            }
+        }
+        if order.len() == before {
+            break;
+        }
+    }
     json!(
         order
             .into_iter()
-            .take(n)
-            .map(|r| {
-                let end = match r.end {
-                    End::Detected { .. } => "detected",
-                    End::Clipped { .. } => "clipped",
-                    End::Escaped => "escaped",
-                    End::Stopped => "stopped",
-                    End::OutsideCurve { .. } => "outside_curve",
-                    End::MaterialUndefined { .. } => "material_undefined",
-                };
-                json!({
-                    "points": r.points.iter().map(|p| point(*p)).collect::<Vec<_>>(),
-                    "end": end,
-                    "power_w": r.launched.power,
-                    "wavelength_um": r.ray.wavelength,
-                    "generation": r.generation,
-                    "direction": point(r.ray.direction),
-                    "source": owners.get(r.launch).map(|&k| scene.sources[k].id.as_str()),
-                })
-            })
+            .map(|r| path_json(
+                r,
+                owners.get(r.launch).map(|&k| scene.sources[k].id.as_str())
+            ))
             .collect::<Vec<_>>()
     )
+}
+
+/// Rays drawn per source and dye for the light the dye gives off ([`emission_paths`]).
+const EMISSION_RINGS: usize = 3;
+
+/// The light each dye gives off where each source excites it, a few rays each, for drawing
+/// (M24, `optobench_analysis::fluorescence::emission_paths`): listed with the exciting
+/// source as their `source` and the dye's id as `emission`. A pair that excites nothing, or
+/// that cannot be worked out (a dye without an emission spectrum), gives none: the
+/// `fluorescence` command says why.
+fn emission_paths(scene: &optobench_scene::Scene) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (k, source) in scene.sources.iter().enumerate() {
+        for (d, dye) in scene.fluorophores.iter().enumerate() {
+            let Ok(records) =
+                optobench_analysis::fluorescence::emission_paths(scene, k, d, EMISSION_RINGS)
+            else {
+                continue;
+            };
+            for r in &records {
+                let mut path = path_json(r, Some(&source.id));
+                path["emission"] = json!(dye.id);
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// One ray's path as `ray_paths` lists it, from `source`.
+fn path_json(r: &optobench_trace::nonsequential::RayRecord, source: Option<&str>) -> Value {
+    use optobench_trace::nonsequential::End;
+    let end = match r.end {
+        End::Detected { .. } => "detected",
+        End::Clipped { .. } => "clipped",
+        End::Escaped => "escaped",
+        End::Stopped => "stopped",
+        End::OutsideCurve { .. } => "outside_curve",
+        End::MaterialUndefined { .. } => "material_undefined",
+    };
+    json!({
+        "points": r.points.iter().map(|p| point(*p)).collect::<Vec<_>>(),
+        "end": end,
+        "power_w": r.launched.power,
+        "wavelength_um": r.ray.wavelength,
+        "generation": r.generation,
+        "direction": point(r.ray.direction),
+        "source": source,
+    })
 }
 
 /// `view`: the scene as a 3D wireframe for views with their own camera (the user

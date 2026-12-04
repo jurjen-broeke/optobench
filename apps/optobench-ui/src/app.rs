@@ -3338,7 +3338,17 @@ impl App {
                                 Value::Null => String::new(),
                                 t => format!(" → {t}"),
                             };
-                            let label = if term["kind"] == "irradiance" {
+                            let label = if term["kind"] == "backfill" {
+                                format!(
+                                    "backfill · {}{}, target {} %",
+                                    term["objective"].as_str().unwrap_or("?"),
+                                    term["source"]
+                                        .as_str()
+                                        .map(|s| format!(" ({s})"))
+                                        .unwrap_or_default(),
+                                    term["target"].as_f64().unwrap_or(100.0)
+                                )
+                            } else if term["kind"] == "irradiance" {
                                 format!(
                                     "irradiance · {} at {} mm",
                                     term["sample"].as_str().unwrap_or("?"),
@@ -3385,11 +3395,38 @@ impl App {
                                 ("power", "as much light as possible arriving"),
                                 ("signal", "as much fluorescence counted as possible (photons/s; the design's dyes)"),
                                 ("irradiance", "the light as concentrated as possible where it enters the first sample (its RMS radius there)"),
+                                ("backfill", "the first objective's back aperture filled: the beam's diameter there over 2 f NA, 100 % (of the first source whose light reaches it, in the last trace)"),
                                 ("headroom", "adjusters near the middle of their ranges (small weight)"),
                             ] {
                                 if ui.button(kind).on_hover_text(help).clicked() {
                                     let mut entry = vec![json!(["kind", kind])];
-                                    if kind == "irradiance" {
+                                    if kind == "backfill" {
+                                        let objective = scene.design["element"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .find(|e| e["kind"] == "objective")
+                                            .and_then(|e| e["id"].as_str());
+                                        let Some(objective) = objective else {
+                                            self.notice = Some((true, "backfill is measured at an objective: add one first".into()));
+                                            ui.close();
+                                            continue;
+                                        };
+                                        entry.push(json!(["objective", objective]));
+                                        let source = self
+                                            .doc
+                                            .as_ref()
+                                            .and_then(|d| d.trace.as_ref())
+                                            .and_then(|t| t.report["backfill"].as_array().cloned())
+                                            .into_iter()
+                                            .flatten()
+                                            .find(|b| b["objective"] == objective)
+                                            .and_then(|b| b["source"].as_str().map(str::to_owned));
+                                        if let Some(source) = source {
+                                            entry.push(json!(["source", source]));
+                                        }
+                                        entry.push(json!(["target", 100.0]));
+                                    } else if kind == "irradiance" {
                                         let sample = scene.design["element"]
                                             .as_array()
                                             .into_iter()
@@ -3418,6 +3455,24 @@ impl App {
                                 }
                             }
                         });
+                        // To focus and to align apart (M24).
+                        if !scene.dofs.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Optimise moves").color(DARK.text_dim));
+                                for (only, name, help) in [
+                                    ("all", "all", "every free degree of freedom"),
+                                    ("focus", "focus only", "only slides along an item's own axis, and correction collars; the rest held"),
+                                    ("alignment", "alignment only", "only slides across an item's axis, tilts and openings; the focus held"),
+                                ] {
+                                    if let Some(doc) = &mut self.doc {
+                                        let on = doc.optimise_only == only;
+                                        if ui.selectable_label(on, name).on_hover_text(help).clicked() {
+                                            doc.optimise_only = only;
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         if !merit.is_empty() && scene.dofs.is_empty() {
                             ui.label(
                                 RichText::new("Optimise needs degrees of freedom: add a slide or tilt to an item")
@@ -4154,6 +4209,36 @@ impl App {
                             RichText::new(d["id"].as_str().unwrap_or("?")).color(DARK.text_dim),
                         );
                         detector_grid(ui, &d);
+                    }
+                    // How each source fills each objective's back aperture (M24).
+                    if let Some(list) = trace.report["backfill"].as_array() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Backfill").strong()).on_hover_text(
+                            "The beam's diameter in the objective's pupil plane (2√2 × its RMS radius: an even disc's edge, a Gaussian's 1/e²) over the back aperture, 2 f NA. 100 % fills it; above, light is lost outside it",
+                        );
+                        for b in list {
+                            let fill = b["fill_percent"].as_f64().unwrap_or(0.0);
+                            let state = if fill > 105.0 {
+                                "overfilled"
+                            } else if fill < 95.0 {
+                                "underfilled"
+                            } else {
+                                "filled"
+                            };
+                            ui.label(format!(
+                                "{} · {}  {:.0} % {state}",
+                                b["objective"].as_str().unwrap_or("?"),
+                                b["source"].as_str().unwrap_or("all"),
+                                fill
+                            ))
+                            .on_hover_text(format!(
+                                "beam Ø {:.2} mm, back aperture Ø {:.2} mm; {:.0} % of its power inside; centre {:.2} mm off the axis",
+                                b["beam_diameter_mm"].as_f64().unwrap_or(0.0),
+                                b["back_aperture_mm"].as_f64().unwrap_or(0.0),
+                                100.0 * b["inside_share"].as_f64().unwrap_or(0.0),
+                                b["offset_mm"].as_f64().unwrap_or(0.0)
+                            ));
+                        }
                     }
                     let irises = &trace.report["alignment_irises"];
                     if let Some(list) = irises["irises"].as_array() {
@@ -5365,6 +5450,97 @@ mod exit {
             written()
         );
         assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+    }
+
+    /// M24, asked for by the user with a microscope of their own: the dye's light drawn
+    /// with the light that excites it, the objective's backfill shown, and Optimise
+    /// focusing alone.
+    #[test]
+    fn a_microscopes_emission_backfill_and_focus_alone_in_the_window() {
+        let dir = scratch("m24");
+        let path = dir.join("microscope.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n[table]\npitch = 25.0\n\
+             [[source]]\nid = \"fibre\"\nkind = \"isotropic\"\nwavelength_um = 0.488\npower_w = 0.001\nhalf_angle_deg = 5.0\nrings = 8\n\
+             hole = [4, 0]\nheight = 100.0\naxis = [0, 0, 1]\n\
+             dof = [{ name = \"back\", kind = \"slide\", axis = [0, 0, 1], frame = \"local\", range = [-60.0, 20.0] },\
+                    { name = \"across\", kind = \"slide\", axis = [1, 0, 0], frame = \"local\", range = [-2.0, 2.0] }]\n\
+             [[element]]\nid = \"OBJ\"\nkind = \"objective\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, 1]\n\
+             focal_length = 9.0\nna = 0.8\npupil_distance = 45.0\nworking_distance = 2.0\nimmersion = 1.33\ndiameter = 30.0\n\
+             [[element]]\nid = \"SA\"\nkind = \"sample\"\nhole = [4, 0]\nheight = 196.99\naxis = [0, 0, 1]\nabove = 1.33\nbelow = 1.33\n\
+             layers = [ { thickness = 0.02, material = 1.33 } ]\n\
+             [[fluorophore]]\nid = \"dye\"\ngaussian = { emission_nm = [568, 40], excitation_nm = [490, 30] }\n\
+             quantum_yield = 0.5\nextinction_coefficient = 50000\nconcentrations = [{ sample = \"SA\", layer = 1, micromolar = 1 }]\n\
+             [[merit]]\nkind = \"backfill\"\nobjective = \"OBJ\"\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        h.state_mut().run("trace");
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // The fibre's light and the dye's, which is drawn by its own wavelength.
+        let rays = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.trace.as_ref())
+            .map(|t| t.rays.clone())
+            .expect("traced");
+        let emitted = rays.iter().filter(|r| r.emission == "dye").count();
+        assert!(
+            emitted > 0 && emitted < rays.len(),
+            "{emitted} of {}",
+            rays.len()
+        );
+        assert!(rays.iter().all(|r| r.source == "fibre"));
+        // The backfill: 5° from 50 mm behind the pupil, about 8.7 mm of 14.4.
+        h.step();
+        assert!(
+            h.query_by_label_contains("OBJ · fibre  6").is_some()
+                && h.query_by_label_contains("% underfilled").is_some(),
+            "the backfill, about 60 %, is not shown"
+        );
+        // Optimise focuses alone: the source moved back along its axis, not across.
+        reach_and_click(&mut h, "focus only");
+        assert_eq!(
+            h.state().doc.as_ref().map(|d| d.optimise_only),
+            Some("focus")
+        );
+        h.state_mut().run("optimize");
+        settle(&mut h);
+        let said = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| {
+                d.messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.text.starts_with("Optimised"))
+                    .cloned()
+            })
+            .expect("optimised");
+        assert!(
+            said.text.starts_with("Optimised (focus only):"),
+            "{}",
+            said.text
+        );
+        let (_, o) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        let moved: Vec<&str> = o["dofs"]
+            .as_array()
+            .expect("dofs")
+            .iter()
+            .filter_map(|d| d["name"].as_str())
+            .collect();
+        assert_eq!(moved, ["back"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

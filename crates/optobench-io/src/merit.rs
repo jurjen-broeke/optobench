@@ -28,6 +28,12 @@
 //!                                   # residual √(at the start / now)
 //!
 //! [[merit]]
+//! kind = "backfill"                 # an objective's back aperture filled (M24): the beam's
+//! objective = "OBJ"                 # diameter in its pupil plane (2√2 × RMS radius) over
+//! source = "laser"                  # 2 f NA, in %; source optional (default every one);
+//! target = 100.0                    # target optional (default 100); no detector
+//!
+//! [[merit]]
 //! kind = "headroom"                 # adjusters near the middle of their ranges (no detector):
 //! weight = 0.01                     # (value − middle) / half range per free DOF with a
 //!                                   # range; default weight 0.01, so it decides only where
@@ -110,6 +116,32 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             weight: weight()?,
         });
     }
+    if kind == "backfill" {
+        check_keys(
+            item.table,
+            &["kind", "objective", "source", "target", "weight"],
+            &item.context,
+        )?;
+        let target = item.optional_number("target", 100.0)?;
+        if !(target > 0.0 && target.is_finite()) {
+            return Err(error(format!(
+                "{}: `target` is the wanted fill in %, above 0",
+                item.context
+            )));
+        }
+        return Ok(Merit {
+            term: Term::Backfill {
+                objective: item.text("objective")?.to_owned(),
+                source: match item.table.get("source") {
+                    None => None,
+                    Some(_) => Some(item.text("source")?.to_owned()),
+                },
+                target,
+            },
+            detector: String::new(),
+            weight: weight()?,
+        });
+    }
     let targeted = matches!(kind, "centring" | "pointing" | "diameter");
     let mut keys = vec!["kind", "detector", "weight"];
     if targeted {
@@ -135,7 +167,7 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
         "backscatter" => Term::Backscatter,
         other => {
             return Err(error(format!(
-                "{}: merit kind `{other}` is not known; use \"focus\", \"centring\", \"pointing\", \"collimation\", \"diameter\", \"power\", \"backscatter\", \"signal\", \"irradiance\" or \"headroom\"",
+                "{}: merit kind `{other}` is not known; use \"focus\", \"centring\", \"pointing\", \"collimation\", \"diameter\", \"power\", \"backscatter\", \"signal\", \"irradiance\", \"backfill\" or \"headroom\"",
                 item.context
             )));
         }

@@ -378,6 +378,11 @@ pub fn tolerancing(root: &Table, scene: &Scene) -> Result<Tolerancing, FileError
                     "{context}: a criterion is measured at a detector; headroom belongs in [[merit]]"
                 )));
             }
+            if matches!(merit.term, optobench_optimize::Term::Backfill { .. }) {
+                return Err(error(format!(
+                    "{context}: a criterion is measured at a detector; backfill is measured at an objective and belongs in [[merit]]"
+                )));
+            }
             if matches!(
                 merit.term,
                 optobench_optimize::Term::Signal { .. }

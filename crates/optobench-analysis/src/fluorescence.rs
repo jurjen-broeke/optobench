@@ -335,49 +335,23 @@ pub(crate) fn towards_objective(built: &Built, point: Vec3, z: Vec3) -> Vec3 {
     }
 }
 
-/// The fluorescence of fluorophore `dye` (index into the scene's) excited by `source`.
-pub fn fluorescence(
-    scene: &Scene,
-    source: usize,
-    dye: usize,
-    settings: &FluorescenceSettings,
-) -> Result<Fluorescence, String> {
-    let src = scene.sources.get(source).ok_or("no such source")?;
-    let fluorophore = scene.fluorophores.get(dye).ok_or("no such fluorophore")?;
-    let layers = excite(scene, source, dye, settings)?;
-    let rate: f64 = layers.iter().map(|l| l.rate).sum();
-    let (crossing, outside): (f64, f64) = layers
-        .iter()
-        .fold((0.0, 0.0), |s, l| (s.0 + l.total, s.1 + l.outside));
-    let mut out = Fluorescence {
-        source: src.id.clone(),
-        fluorophore: fluorophore.id.clone(),
-        excited: rate,
-        outside: if crossing > 0.0 {
-            outside / crossing
-        } else {
-            0.0
-        },
-        emitted: Amount::default(),
-        launched: Amount::default(),
-        collected: Amount::default(),
-        detectors: scene
-            .detectors
-            .iter()
-            .filter(|d| !d.returning && !d.passive)
-            .map(|d| Reaching {
-                detector: d.id.clone(),
-                light: Light::default(),
-                arriving: Amount::default(),
-                counted: d.quantum_efficiency.as_ref().map(|_| Amount::default()),
-                outside_response: Amount::default(),
-            })
-            .collect(),
-    };
-    let photons = rate * fluorophore.quantum_yield;
-    if photons <= 0.0 {
-        return Ok(out);
-    }
+/// A dye's emission as a source of its own, for tracing what it gives off: the scene
+/// without its sources ([`prepared`]), built with one source carrying the emission
+/// spectrum, whose bands the launches use.
+struct Emitter {
+    alone: Scene,
+    built: Built,
+    /// The emission's first band and how many it has.
+    start: usize,
+    count: usize,
+    /// Per band: its middle wavelength (µm) and its share of the emitted power.
+    lines: Vec<(f64, f64)>,
+    /// Photons per second per watt emitted.
+    per_watt: f64,
+}
+
+fn emitter(scene: &Scene, dye: usize) -> Result<Emitter, String> {
+    let fluorophore = &scene.fluorophores[dye];
     let emission = fluorophore
         .emission
         .as_ref()
@@ -440,6 +414,162 @@ pub fn fluorescence(
                     .sum::<f64>()
         })
         .sum();
+    Ok(Emitter {
+        alone,
+        built,
+        start,
+        count,
+        lines,
+        per_watt,
+    })
+}
+
+/// The rays one band of a dye's emission launches from every place of `layer`: the cone the
+/// objective takes in, towards it ([`towards_objective`]), `rings` rings of equal solid
+/// angle. `(band, (wavelength, share))`: the band, its middle wavelength and its share of
+/// the power; `watts_per_excitation`: the quantum yield over the photons per watt.
+fn cone_launches(
+    alone: &Scene,
+    built: &Built,
+    layer: &Excited,
+    (band, (wavelength, share)): (usize, (f64, f64)),
+    watts_per_excitation: f64,
+    rings: usize,
+) -> Result<Vec<Launch>, String> {
+    let na = objective_na(built);
+    let medium = layer_medium(built, layer.element, layer.layer)
+        .ok_or("a layer the trace knows nothing of")?;
+    let [x, y, z] = alone.elements[layer.element].frame.axes();
+    let n = built.system.media[medium]
+        .material()
+        .refractive_index(wavelength)
+        .map_err(|e| e.to_string())?;
+    let sine = na.map_or(1.0, |na| (na / n).min(1.0));
+    let cap = 1.0 - (1.0 - sine * sine).max(0.0).sqrt();
+    let mut launches = Vec::new();
+    for place in &layer.places {
+        let out = towards_objective(built, place.point, z);
+        let watts = place.rate * watts_per_excitation * share;
+        for (u, v, part) in disk_samples(rings) {
+            // Equal areas of the disc are equal solid angles of the cap.
+            let rho2 = u * u + v * v;
+            let cos = 1.0 - rho2 * cap;
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            let (cu, su) = if rho2 > 0.0 {
+                (u / rho2.sqrt(), v / rho2.sqrt())
+            } else {
+                (1.0, 0.0)
+            };
+            let direction = x * (sin * cu) + y * (sin * su) + out * cos;
+            if let Some(ray) =
+                Ray::new(place.point, direction, wavelength, watts * part * cap / 2.0)
+            {
+                launches.push(Launch {
+                    ray,
+                    medium,
+                    band: Some(band),
+                    polarization: None,
+                    shares: None,
+                });
+            }
+        }
+    }
+    Ok(launches)
+}
+
+/// A few rays of the light dye `dye` gives off where `source` excites it, for drawing
+/// (M24): from the middle of what is excited in each layer that holds it, in the band of
+/// the emission's peak, `rings` rings over the cone the objective takes in. Traced through
+/// the scene; empty where the source excites nothing.
+pub fn emission_paths(
+    scene: &Scene,
+    source: usize,
+    dye: usize,
+    rings: usize,
+) -> Result<Vec<optobench_trace::nonsequential::RayRecord>, String> {
+    if scene.sources.get(source).is_none() || scene.fluorophores.get(dye).is_none() {
+        return Err("no such source or fluorophore".into());
+    }
+    let settings = FluorescenceSettings {
+        slices: 1,
+        cells: 1,
+        rings,
+    };
+    let layers = excite(scene, source, dye, &settings)?;
+    if layers.iter().all(|l| l.places.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let em = emitter(scene, dye)?;
+    let Some(peak) = (0..em.count).max_by(|a, b| em.lines[*a].1.total_cmp(&em.lines[*b].1)) else {
+        return Ok(Vec::new());
+    };
+    let quantum_yield = scene.fluorophores[dye].quantum_yield;
+    let mut launches = Vec::new();
+    for layer in &layers {
+        launches.extend(cone_launches(
+            &em.alone,
+            &em.built,
+            layer,
+            (em.start + peak, em.lines[peak]),
+            quantum_yield / em.per_watt,
+            rings,
+        )?);
+    }
+    Ok(em.built.system.trace_launches(launches).0)
+}
+
+/// The fluorescence of fluorophore `dye` (index into the scene's) excited by `source`.
+pub fn fluorescence(
+    scene: &Scene,
+    source: usize,
+    dye: usize,
+    settings: &FluorescenceSettings,
+) -> Result<Fluorescence, String> {
+    let src = scene.sources.get(source).ok_or("no such source")?;
+    let fluorophore = scene.fluorophores.get(dye).ok_or("no such fluorophore")?;
+    let layers = excite(scene, source, dye, settings)?;
+    let rate: f64 = layers.iter().map(|l| l.rate).sum();
+    let (crossing, outside): (f64, f64) = layers
+        .iter()
+        .fold((0.0, 0.0), |s, l| (s.0 + l.total, s.1 + l.outside));
+    let mut out = Fluorescence {
+        source: src.id.clone(),
+        fluorophore: fluorophore.id.clone(),
+        excited: rate,
+        outside: if crossing > 0.0 {
+            outside / crossing
+        } else {
+            0.0
+        },
+        emitted: Amount::default(),
+        launched: Amount::default(),
+        collected: Amount::default(),
+        detectors: scene
+            .detectors
+            .iter()
+            .filter(|d| !d.returning && !d.passive)
+            .map(|d| Reaching {
+                detector: d.id.clone(),
+                light: Light::default(),
+                arriving: Amount::default(),
+                counted: d.quantum_efficiency.as_ref().map(|_| Amount::default()),
+                outside_response: Amount::default(),
+            })
+            .collect(),
+    };
+    let photons = rate * fluorophore.quantum_yield;
+    if photons <= 0.0 {
+        return Ok(out);
+    }
+    let Emitter {
+        alone,
+        built,
+        start,
+        count,
+        lines,
+        per_watt,
+    } = emitter(scene, dye)?;
+    let bands = built.system.bands();
     out.emitted = Amount {
         watts: photons / per_watt,
         photons,
@@ -447,46 +577,15 @@ pub fn fluorescence(
     let na = objective_na(&built);
     let mut launches = Vec::new();
     for layer in &layers {
-        let medium = layer_medium(&built, layer.element, layer.layer)
-            .ok_or("a layer the trace knows nothing of")?;
-        let [x, y, z] = alone.elements[layer.element].frame.axes();
-        for (k, (wavelength, share)) in lines.iter().enumerate().take(count) {
-            let n = built.system.media[medium]
-                .material()
-                .refractive_index(*wavelength)
-                .map_err(|e| e.to_string())?;
-            let sine = na.map_or(1.0, |na| (na / n).min(1.0));
-            let cap = 1.0 - (1.0 - sine * sine).max(0.0).sqrt();
-            for place in &layer.places {
-                let out = towards_objective(&built, place.point, z);
-                let watts = place.rate * fluorophore.quantum_yield / per_watt * share;
-                for (u, v, part) in disk_samples(settings.rings) {
-                    // Equal areas of the disc are equal solid angles of the cap.
-                    let rho2 = u * u + v * v;
-                    let cos = 1.0 - rho2 * cap;
-                    let sin = (1.0 - cos * cos).max(0.0).sqrt();
-                    let (cu, su) = if rho2 > 0.0 {
-                        (u / rho2.sqrt(), v / rho2.sqrt())
-                    } else {
-                        (1.0, 0.0)
-                    };
-                    let direction = x * (sin * cu) + y * (sin * su) + out * cos;
-                    if let Some(ray) = Ray::new(
-                        place.point,
-                        direction,
-                        *wavelength,
-                        watts * part * cap / 2.0,
-                    ) {
-                        launches.push(Launch {
-                            ray,
-                            medium,
-                            band: Some(start + k),
-                            polarization: None,
-                            shares: None,
-                        });
-                    }
-                }
-            }
+        for (k, line) in lines.iter().enumerate().take(count) {
+            launches.extend(cone_launches(
+                &alone,
+                &built,
+                layer,
+                (start + k, *line),
+                fluorophore.quantum_yield / per_watt,
+                settings.rings,
+            )?);
         }
     }
     let (records, ledger) = built.system.trace_launches(launches);

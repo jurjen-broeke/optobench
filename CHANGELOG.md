@@ -3,6 +3,28 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.25.0 (2026-12-04)
+
+- M24, aids to aligning a microscope, asked for by the user with a layout of their own:
+  - **The dye's light is drawn.** Where a source excites a dye, a few rays of the light the
+    dye gives off are traced from the middle of what is excited, in the band of its
+    emission peak, over the cone the objective takes in, and drawn in their own colour with
+    the source's rays. No extra source is needed to check the filters and the way back to
+    the detector. Hiding a source hides the light it excites too.
+  - **Every source is drawn.** The 400 rays drawn are shared out between the sources in
+    turn. Before, they were the first 400 traced, so the first source could take them all.
+  - **Optimise can focus and align apart.** Under Merit, "Optimise moves": all, focus only
+    or alignment only; the `optimize` command's `only`. Focusing moves are slides along an
+    item's own optical axis (within 10°) and correction collars; aligning moves are every
+    other one. The others are held where they stand.
+  - **Backfill.** The trace reports, per objective and source, how the light fills the
+    back aperture: the beam's diameter in the pupil plane (2√2 × its RMS radius, an even
+    disc's edge or a Gaussian's 1/e²) over 2 f NA, in %; 100 % fills it, above is overfilled
+    and below underfilled. With it come the share of the power inside the aperture and how
+    far the beam is off the axis. Light the barrel stops just behind the pupil counts where
+    it would have crossed. Shown under the detectors, and a `backfill` merit term
+    (`objective`, optional `source`, `target` in %, default 100) fills it by Optimise.
+
 ## 0.24.0 (2026-12-04)
 
 - M22d, an objective's barrel clips (Q2). The barrel drawn in a layout stops the light

@@ -415,7 +415,11 @@ pub fn show(
                         points.push([0, 1, 2].map(|k| last[k] + ray.direction[k] * 0.3 * reach));
                     }
                 }
-                let colour = if by_wavelength || coloured.contains(&ray.source) {
+                // A dye's light always in its colour, to tell it from the light exciting it.
+                let colour = if by_wavelength
+                    || coloured.contains(&ray.source)
+                    || !ray.emission.is_empty()
+                {
                     let c = wavelength_colour(ray.wavelength);
                     if ray.generation == 0 {
                         c

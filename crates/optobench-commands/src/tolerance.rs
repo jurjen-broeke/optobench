@@ -174,7 +174,7 @@ pub(crate) fn criterion_unit(merit: &Merit) -> &'static str {
         Term::Pointing { .. } | Term::Collimation => "mrad",
         Term::Diameter { .. } => "mm",
         Term::Power => "fraction",
-        Term::Backscatter => "%",
+        Term::Backscatter | Term::Backfill { .. } => "%",
         Term::Headroom => "half range",
         // Where the design stands over now: below 1 is better (M22c).
         Term::Signal { .. } => "start ÷ now",
