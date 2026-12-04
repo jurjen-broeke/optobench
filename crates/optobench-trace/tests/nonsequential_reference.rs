@@ -205,6 +205,58 @@ fn tube_wall_clips_steep_rays_and_passes_axial_ones() {
 }
 
 #[test]
+fn a_cone_wall_clips_where_its_radius_meets_the_ray() {
+    // A cone of radius 10 mm at z = 0 narrowing to 5 mm at z = 5 (45°, r = 10 − z), as
+    // an objective's nose. By hand: an axial ray at r = 6 meets it at z = 4; a ray
+    // coming in along −x at z = 2.5 at r = 7.5; one from the axis outward along +x at
+    // z = 1 at r = 9; an axial ray at r = 4 passes inside the narrow end; one at r = 11
+    // passes outside the wide end.
+    let mut system = NonSequentialSystem::new(1.0.into());
+    let cone = Face {
+        shape: Shape::Cone {
+            start_radius: 10.0,
+            end_radius: 5.0,
+            length: 5.0,
+        },
+        placement: Transform::IDENTITY,
+        region: Region::Disk { radius: 0.0 },
+        role: Role::Absorber,
+        negative_medium: AIR,
+        positive_medium: AIR,
+        owner: 3,
+    };
+    system.faces = vec![cone.clone(), detector(20.0)];
+    let (records, ledger) = system.trace_all([
+        ray(Vec3::new(6.0, 0.0, -1.0), Vec3::Z),
+        ray(Vec3::new(20.0, 0.0, 2.5), -Vec3::X),
+        ray(Vec3::new(0.0, 0.0, 1.0), Vec3::X),
+        ray(Vec3::new(4.0, 0.0, -1.0), Vec3::Z),
+        ray(Vec3::new(11.0, 0.0, -1.0), Vec3::Z),
+    ]);
+    for (k, at) in [
+        Vec3::new(6.0, 0.0, 4.0),
+        Vec3::new(7.5, 0.0, 2.5),
+        Vec3::new(9.0, 0.0, 1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(records[k].end, End::Clipped { face: 0 }, "{k}");
+        assert!((records[k].ray.position - at).length() < 1e-12, "{k}");
+    }
+    assert!(matches!(records[3].end, End::Detected { .. }));
+    assert!(matches!(records[4].end, End::Detected { .. }));
+    assert!((ledger.clipped - 3.0).abs() < 1e-15 && (ledger.detected - 2.0).abs() < 1e-15);
+    assert!(balanced(&ledger));
+    // Its crossings along a line through both sides, and its box.
+    let through = cone.crossings(Vec3::new(-20.0, 0.0, 2.5), Vec3::X, 40.0);
+    assert_eq!(through.len(), 2);
+    assert!((through[0] - 12.5).abs() < 1e-12 && (through[1] - 27.5).abs() < 1e-12);
+    let bounds = cone.bounds();
+    assert!((bounds.max.x - 10.0).abs() < 1e-5 && (bounds.max.z - 5.0).abs() < 1e-5);
+}
+
+#[test]
 fn plate_with_hole_and_lens_edge_clip() {
     // A square plate (half size 20 mm) with a 4 mm hole radius, then a lens face whose
     // clear aperture (6 mm) is smaller than its diameter (10 mm radius).

@@ -86,6 +86,17 @@ pub enum Shape {
     },
     /// An exact trimmed face of a solid, from STEP; the region is not used.
     Brep(Arc<BrepFace>),
+    /// The wall of a truncated cone around the local z axis, of radius `start_radius` at
+    /// z = 0 and `end_radius` at z = `length`; the region is not used (M22, an objective's
+    /// nose).
+    Cone {
+        /// Radius at z = 0 (mm).
+        start_radius: f64,
+        /// Radius at z = `length` (mm).
+        end_radius: f64,
+        /// Length along local +z (mm).
+        length: f64,
+    },
 }
 
 /// Where on a profile face the face exists, in local (x, y). Ignored for cylinders.
@@ -242,6 +253,9 @@ pub enum Role {
         objective: Arc<crate::objective::IdealObjective>,
         /// The medium in front of the front plane.
         exit_medium: usize,
+        /// The clear front lens's radius (mm), where its barrel clips (M22): a ray that
+        /// would leave the front plane further out is stopped. `None`: no limit.
+        front_radius: Option<f64>,
     },
     /// The front plane of an ideal objective, for light coming back from the sample
     /// (M11c): a ray arriving from the local +z side within the NA leaves from the
@@ -350,6 +364,48 @@ impl Face {
                         normal: Vec3::new(q.x / radius, q.y / radius, 0.0),
                     })
             }
+            Shape::Cone {
+                start_radius,
+                end_radius,
+                length,
+            } => {
+                // x² + y² = (r0 + k z)², k = (r1 − r0) / L, for 0 ≤ z ≤ L.
+                let (r0, k) = (*start_radius, (end_radius - start_radius) / length);
+                let rho = |z: f64| r0 + k * z;
+                let a = d.x * d.x + d.y * d.y - k * k * d.z * d.z;
+                let half_b = p.x * d.x + p.y * d.y - k * d.z * rho(p.z);
+                let c = p.x * p.x + p.y * p.y - rho(p.z) * rho(p.z);
+                let roots: [f64; 2] = if a.abs() <= 1e-15 * (half_b.abs() + c.abs()) {
+                    // Along a generator: one crossing.
+                    if half_b == 0.0 {
+                        return None;
+                    }
+                    [-c / (2.0 * half_b), f64::NAN]
+                } else {
+                    let discriminant = half_b * half_b - a * c;
+                    if discriminant < 0.0 {
+                        return None;
+                    }
+                    let root = discriminant.sqrt();
+                    let (t0, t1) = ((-half_b - root) / a, (-half_b + root) / a);
+                    [t0.min(t1), t0.max(t1)]
+                };
+                roots
+                    .into_iter()
+                    .filter(|&t| t.is_finite() && t > MINIMUM_DISTANCE)
+                    .map(|t| (t, p + d * t))
+                    .find(|(_, q)| q.z >= 0.0 && q.z <= *length && rho(q.z) >= 0.0)
+                    .and_then(|(t, q)| {
+                        // Outward: the gradient of x² + y² − (r0 + k z)², over 2 ρ.
+                        let r = rho(q.z).max(f64::MIN_POSITIVE);
+                        let normal = Vec3::new(q.x / r, q.y / r, -k).normalized()?;
+                        Some(LocalHit {
+                            distance: t,
+                            point: q,
+                            normal,
+                        })
+                    })
+            }
         }
     }
 }
@@ -386,6 +442,17 @@ impl Face {
                 min: Vec3::new(-radius, -radius, 0.0),
                 max: Vec3::new(*radius, *radius, *length),
             },
+            Shape::Cone {
+                start_radius,
+                end_radius,
+                length,
+            } => {
+                let r = start_radius.max(*end_radius);
+                Aabb {
+                    min: Vec3::new(-r, -r, 0.0),
+                    max: Vec3::new(r, r, *length),
+                }
+            }
             Shape::Profile(surface) => {
                 let (half_x, half_y) = match self.region {
                     Region::Disk { radius } => (radius, radius),
@@ -1261,6 +1328,7 @@ impl NonSequentialSystem {
                 Role::Objective {
                     objective,
                     exit_medium,
+                    front_radius,
                 } => {
                     let to_local = face.placement.inverse();
                     let exit_index = match self.medium(*exit_medium, launched.wavelength) {
@@ -1277,6 +1345,13 @@ impl NonSequentialSystem {
                         exit_index,
                     );
                     match passage {
+                        Ok(crate::objective::Passage::Leaves { position, .. })
+                            if front_radius.is_some_and(|f| position.x.hypot(position.y) > f) =>
+                        {
+                            // Past the front lens: on the nose's metal.
+                            record.end = End::Clipped { face: face_index };
+                            return record;
+                        }
                         Ok(crate::objective::Passage::Leaves {
                             position,
                             direction,

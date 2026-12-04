@@ -1,6 +1,6 @@
 # M22 Objectives, sources and the signal
 
-Drafted 2026-12-03, started the same day; M22a, M22b and M22c done the same day. Asked for by the user after building
+Drafted 2026-12-03, started the same day; M22a, M22b, M22c and M22d done the same day. Asked for by the user after building
 layouts in the window (0.18.0):
 
 - an objective that shows which way it faces and where its back aperture is, given by
@@ -87,17 +87,19 @@ With the user (2026-12-02 and 2026-12-03):
   milestone is written first
 - Q1 (2026-12-03): the pupil at the shoulder is a fair estimate where the user gives no
   `pupil_distance`; not always right, but close for most objectives
+- Q2 (2026-12-03): the barrel clips rays: its outside stops the light that meets it, and
+  the front lets light through only within the front lens (M22d)
 - Q3 (2026-12-03): `irradiance` from the RMS radius; and the graphs interpolated, so that
   they show a beam's shape rather than which pixels its rays fell in
 
 ## Scope
 
-In: layouts (standalone) and the window. The ideal objective stays an ideal objective: its
-barrel is drawn, not traced.
+In: layouts (standalone) and the window. The ideal objective stays an ideal objective; its
+barrel is drawn and, from M22d (Q2), clips the light that meets its outside.
 
-Out, unless the user says otherwise: objectives from a prescription; a barrel that clips
-rays; vignetting inside the objective; sidecars (CAD scenes), where the objective's own STEP
-body is drawn already.
+Out, unless the user says otherwise: objectives from a prescription; vignetting inside the
+objective; sidecars (CAD scenes), where the objective's own STEP body is drawn and clips
+already.
 
 ## What is there, and what is missing
 
@@ -266,9 +268,37 @@ Done 2026-12-03.
     squares.
   - **Spot diagram:** it now colours each ray by the source that launched it.
 
+## M22d The barrel clips
+
+Asked for by the user (Q2, 2026-12-03). Done 2026-12-03.
+
+- [x] The drawn barrel's outside stops the light that meets it (`Barrel::walls`, as
+      absorbers owned by the objective, so the clipping is reported under its id): the
+      thread's top around the back opening, the thread, the shoulder, the body, the step to
+      the lower barrel, the lower barrel, the nose cone and the front around the front lens.
+- [x] The front lets light through only within the clear front lens, both ways: light
+      from the sample that meets the front further out stops on the nose's metal, and light
+      to the sample that would leave the front further out (a beam tilted far enough) is
+      stopped. Inside the objective nothing more is vignetted: the pupil and the NA decide,
+      as before.
+- [x] The clear front lens and the back opening are 6.1 / 6.0 of the design's cone, the
+      drawing's front lens over the cone (M22a). Without that margin, the marginal rays of
+      wavelengths other than the d line would be clipped at the edge in a dispersive
+      immersion such as water. The drawing still shows the cone.
+- [x] The nose is a cone: the trace has a new face shape, `Shape::Cone`, a truncated cone
+      around the local z axis.
+- [x] Where a CAD body stands for the objective (a sidecar), the barrel is neither drawn nor
+      traced: the body clips.
+
+What it changes: light passing beside an objective close enough to meet its barrel now
+stops there, and a sample far from the design focus loses the light that spreads beyond
+the front lens. In the user's layout (`corpus/testbuild_microscopy`), whose sample stands
+4 mm past the focus of a dry 20×/0.75, the objective now takes in about 5 % of what the NA
+alone would. Every existing test is unchanged.
+
 ## Order
 
-a, b, c. Each a pull request raising the minor version. a and b are independent; c needs the
+a, b, c, d. Each a pull request raising the minor version. a and b are independent; c needs the
 merit terms on the analyses of M21f and M21d.
 
 ## Checks
@@ -304,10 +334,21 @@ Made-up values, closed forms and literature only.
 
   Tests: `tests/response.rs`, `tests/merit_signal_irradiance.rs`, `graph` and the window
   test `a_sample_gets_its_dyes_and_the_design_its_light_paths_merits_and_response_in_the_window`
+- [x] d, by hand from the barrel's sizes and the launched rays' own directions:
+  - a beam across the body of a Ø 20 mm objective stops on it, 10 mm from its axis, where
+    it crossed to the screen before;
+  - of a point 20 mm in front of a dry NA 0.25 objective with a 5 mm working distance,
+    only the rays that meet the front within 5 tan(asin 0.25) · 6.1 / 6.0 are detected
+    (1e-9);
+  - the cone wall meets rays where its radius does, from outside, from inside and along
+    the axis, and its crossings and box are right (`nonsequential_reference`);
+  - the walls follow the barrel's outline, with the openings' margins (`barrel`).
+
+  Tests: `tests/barrel_clipping.rs`, `a_cone_wall_clips_where_its_radius_meets_the_ray`,
+  `the_outline_runs_from_the_thread_to_the_front_lens`
 
 ## Open questions
 
-- **Q2** Should the barrel clip rays (vignetting by the nose and the body), or stay a drawing?
 - Names to pass `cargo xtask naming` and the read-aloud check when they are added:
   `magnification`, `tube_lens`, `parfocal_distance`, `front_diameter`,
   `part-from-objective`, `enabled`, `ray_colour`, `signal`, `irradiance`, `gaussian`,

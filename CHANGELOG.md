@@ -3,6 +3,15 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.24.0 (2026-12-04)
+
+- M22d, an objective's barrel clips (Q2). The barrel drawn in a layout stops the light
+  that meets its outside (thread, shoulder, body, lower barrel, nose cone and front), and
+  the front lets light through only within the front lens, both ways. The clipping is
+  reported under the objective's id. The trace has a new face shape, a truncated cone, for
+  the nose. A sample far from the design focus now loses the light that spreads beyond the
+  front lens.
+
 ## 0.23.0 (2026-12-03)
 
 - Mirror, in the Move panel of a table layout: choose X, Y or Z and press "Mirror in …".

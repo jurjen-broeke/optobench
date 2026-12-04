@@ -6,7 +6,7 @@
 use optobench_math::Vec3;
 use optobench_scene::{Built, Owner};
 use optobench_surfaces::brep::{Fineness, Mesh};
-use optobench_trace::nonsequential::{Region, Role, Shape};
+use optobench_trace::nonsequential::{Region, Shape};
 
 /// Segments around a tube or a lens rim.
 const AROUND: usize = 64;
@@ -190,16 +190,18 @@ pub fn meshes(built: &Built, fineness: Fineness) -> Vec<(Owner, Mesh)> {
         }
     }
     for face in &built.system.faces {
-        if matches!(
-            face.role,
-            Role::Objective { .. } | Role::ObjectiveFront { .. }
-        ) && built.barrels.iter().any(|b| b.0 == face.owner)
-        {
+        // A drawn barrel stands for its objective's planes and walls.
+        if built.barrels.iter().any(|b| b.0 == face.owner) {
             continue;
         }
         let local = match &face.shape {
             Shape::Brep(brep) => brep.tessellate(fineness),
             Shape::Cylinder { radius, length } => tube(*radius, *length),
+            Shape::Cone {
+                start_radius,
+                end_radius,
+                length,
+            } => revolved(&[(0.0, *start_radius), (*length, *end_radius)]),
             Shape::Profile(surface) => profile(surface.as_ref(), face.region),
         };
         if local.is_empty() {
