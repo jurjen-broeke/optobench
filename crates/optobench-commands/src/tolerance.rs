@@ -217,12 +217,14 @@ pub(crate) fn criteria_json(tolerancing: &Tolerancing) -> Vec<Value> {
         .criteria
         .iter()
         .map(|c| {
-            json!({
+            let mut value = json!({
                 "kind": c.merit.term.name(),
                 "detector": c.merit.detector,
                 "max": c.limit,
                 "unit": criterion_unit(&c.merit),
-            })
+            });
+            crate::optimize::emission_json(&mut value, &c.merit);
+            value
         })
         .collect()
 }

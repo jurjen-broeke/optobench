@@ -41,14 +41,26 @@ fn term_json(merit: &Merit, start: &[f64], end: &[f64]) -> Value {
         Term::Signal { .. } => "start ÷ now",
         Term::Irradiance { .. } => "√(start ÷ now)",
     };
-    json!({
+    let mut value = json!({
         "kind": merit.term.name(),
         "detector": merit.detector,
         "weight": merit.weight,
         "unit": unit,
         "start": start,
         "end": end,
-    })
+    });
+    emission_json(&mut value, merit);
+    value
+}
+
+/// A term measured on a dye's light: its `emission` and, when given, its `source`.
+pub(crate) fn emission_json(value: &mut Value, merit: &Merit) {
+    if let Some(e) = &merit.emission {
+        value["emission"] = json!(e.fluorophore);
+        if let Some(source) = &e.source {
+            value["source"] = json!(source);
+        }
+    }
 }
 
 /// The adjustment room of a DOF at `value` within [low, high] (mm or radians; `shown`

@@ -21,9 +21,9 @@
 
 use optobench_math::Vec3;
 use optobench_scene::spectrum::{Light, SourceSpectrum, light};
-use optobench_scene::{Built, ElementKind, Scene, Source, SourceKind, disk_samples};
+use optobench_scene::{Built, ElementKind, Scene, SceneTrace, Source, SourceKind, disk_samples};
 use optobench_trace::Ray;
-use optobench_trace::nonsequential::{End, Launch, Monitor, Role};
+use optobench_trace::nonsequential::{End, Launch, Ledger, Monitor, Role};
 
 use crate::emission::Amount;
 use crate::excitation::photon_energy;
@@ -477,16 +477,24 @@ fn cone_launches(
     Ok(launches)
 }
 
-/// A few rays of the light dye `dye` gives off where `source` excites it, for drawing
-/// (M24): from the middle of what is excited in each layer that holds it, in the band of
-/// the emission's peak, `rings` rings over the cone the objective takes in. Traced through
-/// the scene; empty where the source excites nothing.
-pub fn emission_paths(
+/// The light dye `dye` gives off where `source` excites it, traced: from the middle of what
+/// is excited in each layer that holds it, in the band of the emission's peak, `rings`
+/// rings over the cone the objective takes in. With the scene it was traced in (the
+/// design without its sources, [`prepared`]) and how it was built; `None` where the source
+/// excites nothing.
+fn emission_traced(
     scene: &Scene,
     source: usize,
     dye: usize,
     rings: usize,
-) -> Result<Vec<optobench_trace::nonsequential::RayRecord>, String> {
+) -> Result<
+    Option<(
+        Emitter,
+        Vec<optobench_trace::nonsequential::RayRecord>,
+        Ledger,
+    )>,
+    String,
+> {
     if scene.sources.get(source).is_none() || scene.fluorophores.get(dye).is_none() {
         return Err("no such source or fluorophore".into());
     }
@@ -497,11 +505,11 @@ pub fn emission_paths(
     };
     let layers = excite(scene, source, dye, &settings)?;
     if layers.iter().all(|l| l.places.is_empty()) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let em = emitter(scene, dye)?;
     let Some(peak) = (0..em.count).max_by(|a, b| em.lines[*a].1.total_cmp(&em.lines[*b].1)) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let quantum_yield = scene.fluorophores[dye].quantum_yield;
     let mut launches = Vec::new();
@@ -515,7 +523,78 @@ pub fn emission_paths(
             rings,
         )?);
     }
-    Ok(em.built.system.trace_launches(launches).0)
+    let (records, ledger) = em.built.system.trace_launches(launches);
+    Ok(Some((em, records, ledger)))
+}
+
+/// A few rays of the light dye `dye` gives off where `source` excites it, for drawing
+/// (M24): from the middle of what is excited in each layer that holds it, in the band of
+/// the emission's peak, `rings` rings over the cone the objective takes in. Traced through
+/// the scene; empty where the source excites nothing.
+pub fn emission_paths(
+    scene: &Scene,
+    source: usize,
+    dye: usize,
+    rings: usize,
+) -> Result<Vec<optobench_trace::nonsequential::RayRecord>, String> {
+    Ok(emission_traced(scene, source, dye, rings)?
+        .map(|(_, records, _)| records)
+        .unwrap_or_default())
+}
+
+/// A dye's light traced ([`dye_light`]).
+pub struct DyeLight {
+    /// The id of the source exciting it.
+    pub source: String,
+    /// The scene it is traced in: the design with the dye's light as its one source, which
+    /// has the dye's id.
+    pub scene: Scene,
+    /// That scene built.
+    pub built: Built,
+    /// The trace, collected like one of the sources (`Scene::results`).
+    pub traced: SceneTrace,
+}
+
+/// The light of dye `dye` (its id) where `source` (its id) excites it, or the first source
+/// in the scene's order that excites it, as the detectors take it in: the same light
+/// [`emission_paths`] draws, with `rings` rings. Its main paths are the `direct_*` results,
+/// so the terms on a detector can be measured on it.
+pub fn dye_light(
+    scene: &Scene,
+    dye: &str,
+    source: Option<&str>,
+    rings: usize,
+) -> Result<DyeLight, String> {
+    let d = scene
+        .fluorophores
+        .iter()
+        .position(|f| f.id == dye)
+        .ok_or_else(|| format!("no fluorophore `{dye}`"))?;
+    let sources: Vec<usize> = match source {
+        Some(id) => vec![
+            scene
+                .sources
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| format!("no source `{id}` (or it is off)"))?,
+        ],
+        None => (0..scene.sources.len()).collect(),
+    };
+    for k in sources {
+        if let Some((em, records, ledger)) = emission_traced(scene, k, d, rings)? {
+            let traced = em.alone.results(&em.built, records, ledger);
+            return Ok(DyeLight {
+                source: scene.sources[k].id.clone(),
+                scene: em.alone,
+                built: em.built,
+                traced,
+            });
+        }
+    }
+    Err(match source {
+        Some(id) => format!("source `{id}` excites none of dye `{dye}`"),
+        None => format!("no source that is on excites dye `{dye}`"),
+    })
 }
 
 /// The fluorescence of fluorophore `dye` (index into the scene's) excited by `source`.

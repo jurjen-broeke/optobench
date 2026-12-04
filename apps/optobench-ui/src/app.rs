@@ -3325,6 +3325,21 @@ impl App {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                // Detectors no direct light reaches, and why: their terms cannot be measured.
+                let no_direct: Vec<(String, String)> = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.trace.as_ref())
+                    .and_then(|t| t.report["detectors"].as_array().cloned())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| {
+                        Some((
+                            d["id"].as_str()?.to_owned(),
+                            d["no_direct_light"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
                 let first_detector = editors::first_detector(&scene.design);
                 let backscatter =
                     editors::backscatter_term(&scene.design, self.selected_detector().as_deref());
@@ -3356,12 +3371,31 @@ impl App {
                                 )
                             } else {
                                 format!(
-                                    "{} · {}{target}",
+                                    "{} · {}{target}{}",
                                     term["kind"].as_str().unwrap_or("?"),
-                                    term["detector"].as_str().unwrap_or("")
+                                    term["detector"].as_str().unwrap_or(""),
+                                    term["emission"]
+                                        .as_str()
+                                        .map(|d| format!(" · dye {d}"))
+                                        .unwrap_or_default()
                                 )
                             };
-                            if ui.selectable_label(on, label).clicked() {
+                            let why = no_direct
+                                .iter()
+                                .find(|(d, _)| term["detector"].as_str() == Some(d.as_str()))
+                                // On a dye's light it is measured on that, not the direct light.
+                                .filter(|_| editors::on_detector_light(term) && term["emission"].is_null())
+                                .map(|(_, why)| why);
+                            let label = match why {
+                                Some(_) => RichText::new(format!("! {label}")).color(DARK.error),
+                                None => RichText::new(label),
+                            };
+                            let row = ui.selectable_label(on, label);
+                            let row = match why {
+                                Some(why) => row.on_hover_text(format!("Cannot be measured: {why}")),
+                                None => row,
+                            };
+                            if row.clicked() {
                                 self.focus = (!on).then_some(key);
                                 self.selected = None;
                             }
@@ -4355,20 +4389,30 @@ fn detector_grid(ui: &mut egui::Ui, d: &Value) {
                     a[1].as_f64().unwrap_or(f64::NAN)
                 )
             };
-            for (k, v) in [
-                ("power", format!("{:.4e} W", n("power_w"))),
-                ("direct", format!("{:.4e} W", n("direct_power_w"))),
-                ("centroid", format!("{} mm", pair("direct_centroid_mm"))),
-                ("rms radius", format!("{:.5} mm", n("direct_rms_radius_mm"))),
-                (
-                    "pointing",
-                    format!("{} mrad", pair("direct_mean_slope_mrad")),
-                ),
-                ("spread", format!("{:.4} mrad", n("direct_rms_slope_mrad"))),
-            ] {
-                ui.label(RichText::new(k).color(DARK.text_dim));
-                ui.label(v);
+            if let Some(why) = d["no_direct_light"].as_str() {
+                ui.label(RichText::new("power").color(DARK.text_dim));
+                ui.label(format!("{:.4e} W", n("power_w")));
                 ui.end_row();
+                ui.label(RichText::new("direct").color(DARK.text_dim));
+                ui.label(RichText::new("none").color(DARK.error))
+                    .on_hover_text(format!("{why}\n\nSo focus, centring, pointing, collimation and diameter cannot be measured here."));
+                ui.end_row();
+            } else {
+                for (k, v) in [
+                    ("power", format!("{:.4e} W", n("power_w"))),
+                    ("direct", format!("{:.4e} W", n("direct_power_w"))),
+                    ("centroid", format!("{} mm", pair("direct_centroid_mm"))),
+                    ("rms radius", format!("{:.5} mm", n("direct_rms_radius_mm"))),
+                    (
+                        "pointing",
+                        format!("{} mrad", pair("direct_mean_slope_mrad")),
+                    ),
+                    ("spread", format!("{:.4} mrad", n("direct_rms_slope_mrad"))),
+                ] {
+                    ui.label(RichText::new(k).color(DARK.text_dim));
+                    ui.label(v);
+                    ui.end_row();
+                }
             }
             // A returning detector: what comes back over what goes through; above 100 %
             // more comes back than goes through.
@@ -5540,6 +5584,82 @@ mod exit {
             .filter_map(|d| d["name"].as_str())
             .collect();
         assert_eq!(moved, ["back"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Focus on a dye's light, chosen in a term's Properties: the camera goes to the dye's
+    /// image. By paraxial optics: an ideal objective (f 9 mm) with its focus in the dye
+    /// layer sends its light out collimated; an ideal lens of f 50 mm 50 mm below brings
+    /// it to z = 50, 10 mm along the camera's slide from where it stands at z = 60.
+    #[test]
+    fn a_focus_term_on_a_dyes_light_chosen_in_the_window() {
+        let dir = scratch("dye-light");
+        let path = dir.join("upside-down.optobench");
+        std::fs::write(
+            &path,
+            "format = \"optobench/1\"\nkind = \"layout\"\nlayout = \"table\"\n[table]\npitch = 25.0\n\
+             [[source]]\nid = \"laser\"\nkind = \"collimated\"\nwavelength_um = 0.488\npower_w = 0.001\n\
+             diameter = 0.5\nrings = 4\nhole = [4, 0]\nheight = 250.0\naxis = [0, 0, -1]\n\
+             [[element]]\nid = \"OBJ\"\nkind = \"objective\"\nhole = [4, 0]\nheight = 150.0\naxis = [0, 0, 1]\n\
+             focal_length = 9.0\nna = 0.8\npupil_distance = 45.0\nworking_distance = 2.0\nimmersion = 1.33\ndiameter = 30.0\n\
+             [[element]]\nid = \"SA\"\nkind = \"sample\"\nhole = [4, 0]\nheight = 196.99\naxis = [0, 0, 1]\nabove = 1.33\nbelow = 1.33\n\
+             layers = [ { thickness = 0.02, material = 1.33 } ]\n\
+             [[element]]\nid = \"TL\"\nkind = \"ideal_lens\"\nfocal_length = 50.0\ndiameter = 40.0\nhole = [4, 0]\nheight = 100.0\naxis = [0, 0, -1]\n\
+             [[detector]]\nid = \"camera\"\nsize = [20, 20]\npixels = [8, 8]\nhole = [4, 0]\nheight = 60.0\naxis = [0, 0, -1]\n\
+             dof = [{ name = \"camera_along\", kind = \"slide\", axis = [0, 0, 1], frame = \"local\", range = [-20.0, 20.0] }]\n\
+             [[fluorophore]]\nid = \"dye\"\ngaussian = { emission_nm = [568, 40], excitation_nm = [490, 30] }\n\
+             quantum_yield = 0.5\nextinction_coefficient = 50000\nconcentrations = [{ sample = \"SA\", layer = 1, micromolar = 1 }]\n\
+             [[merit]]\nkind = \"focus\"\ndetector = \"camera\"\n",
+        )
+        .expect("written");
+        let mut h = window(Some(path.clone()), &dir);
+        settle(&mut h);
+        h.state_mut().run("trace");
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        // The term, then its light: the dye's.
+        reach_and_click(&mut h, "focus · camera");
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| {
+                c.value()
+                    .is_some_and(|v| v.contains("the sources' direct light"))
+            })
+            .expect("the term's light")
+            .click();
+        h.step();
+        h.step();
+        click(&mut h, "dye dye's light");
+        let design = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.scene.as_ref())
+            .map(|s| s.design.clone())
+            .expect("a design");
+        assert_eq!(design["merit"][0]["emission"], "dye", "{}", design["merit"]);
+        h.step();
+        assert!(
+            h.query_by_label_contains("focus · camera · dye dye")
+                .is_some()
+        );
+        h.state_mut().run("optimize");
+        settle(&mut h);
+        assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+        let (_, o) = h
+            .state()
+            .doc
+            .as_ref()
+            .and_then(|d| d.output.clone())
+            .expect("an output");
+        let along = o["dofs"]
+            .as_array()
+            .expect("dofs")
+            .iter()
+            .find(|d| d["name"] == "camera_along")
+            .cloned()
+            .expect("the camera's slide");
+        let suggested = along["suggested"].as_f64().expect("a value");
+        assert!((suggested - 10.0).abs() < 1e-3, "{along}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

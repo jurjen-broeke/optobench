@@ -408,7 +408,7 @@ pub fn show(
             .rays
             .iter()
             .filter(|ray| !hidden_sources.contains(&ray.source))
-            .map(|ray| {
+            .flat_map(|ray| {
                 let mut points = ray.points.clone();
                 if ray.end == "escaped" {
                     if let Some(&last) = ray.points.last() {
@@ -429,7 +429,15 @@ pub fn show(
                 } else {
                     ray_colour(&ray.end, ray.generation)
                 };
-                (points, colour)
+                // A dye's light is drawn, not traced, and no term measures it: dashed.
+                if ray.emission.is_empty() {
+                    vec![(points, colour)]
+                } else {
+                    dashes(&points, reach / 120.0)
+                        .into_iter()
+                        .map(|d| (d, colour))
+                        .collect()
+                }
             })
             .collect()
     };
@@ -954,4 +962,63 @@ fn toolbar(
         );
     }
     fit
+}
+
+/// A polyline cut into dashes `length` long with gaps as long, the pattern running on
+/// across its corners.
+fn dashes(points: &[V3], length: f64) -> Vec<Vec<V3>> {
+    let mut out: Vec<Vec<V3>> = Vec::new();
+    if length <= 0.0 {
+        return vec![points.to_vec()];
+    }
+    // How far along the current dash or gap, and whether it is a dash.
+    let (mut along, mut on) = (0.0, true);
+    let mut current: Vec<V3> = points.first().map(|p| vec![*p]).unwrap_or_default();
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let span = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+        let at = |t: f64| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+        let mut done = 0.0;
+        while span - done >= length - along {
+            done += length - along;
+            let p = at(done / span);
+            if on {
+                current.push(p);
+                out.push(std::mem::take(&mut current));
+            } else {
+                current = vec![p];
+            }
+            on = !on;
+            along = 0.0;
+        }
+        along += span - done;
+        if on {
+            current.push(b);
+        }
+    }
+    if on && current.len() > 1 {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dashes;
+
+    #[test]
+    fn a_dyes_light_is_cut_into_dashes_across_its_corners() {
+        // 10 mm along x, then 3 mm along y, in dashes of 2 mm: dashes over 0–2, 4–6 and
+        // 8–10 along x, then 12–13 (x 10, y 2 to 3); the gap 10–12 turns the corner.
+        let d = dashes(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 3.0, 0.0]], 2.0);
+        assert_eq!(
+            d,
+            vec![
+                vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+                vec![[4.0, 0.0, 0.0], [6.0, 0.0, 0.0]],
+                vec![[8.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                vec![[10.0, 2.0, 0.0], [10.0, 3.0, 0.0]],
+            ]
+        );
+    }
 }

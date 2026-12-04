@@ -22,6 +22,7 @@ pub mod backfill;
 pub mod colour;
 pub mod curve;
 pub mod diffusion;
+pub mod direct;
 pub mod emission;
 pub mod excitation;
 pub mod fluorescence;

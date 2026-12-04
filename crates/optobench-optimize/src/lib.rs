@@ -130,7 +130,26 @@ pub struct Merit {
     pub detector: String,
     /// Its weight: residuals are multiplied by it.
     pub weight: f64,
+    /// For a term on a detector (focus, centring, pointing, collimation, diameter):
+    /// measured on a dye's light instead of the sources' direct light.
+    pub emission: Option<Emission>,
 }
+
+/// A dye's light to measure a term on: what the dye gives off where a source excites it,
+/// from the middle of what is excited, over the cone the objective takes in, at its
+/// emission's peak (`optobench_analysis::fluorescence::dye_light`). Its main paths count,
+/// as a source's direct light does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emission {
+    /// The dye's id.
+    pub fluorophore: String,
+    /// The source exciting it; the first in the scene's order that does when `None`.
+    pub source: Option<String>,
+}
+
+/// Rings of rays over the cone the objective takes in when a term is measured on a dye's
+/// light: 1 + 6 + … + 36 = 127 rays from each excited layer.
+pub const EMISSION_RINGS: usize = 6;
 
 /// The headroom residuals of `scene`'s free DOFs (neither locked nor coupled) that have a
 /// range, at `values` (by name; a DOF not in it at its own value), in scene order.
@@ -325,13 +344,45 @@ pub fn residuals(
                 }
                 _ => {}
             }
-            let d = traced
+            // On a dye's light: traced from where it is excited, its main paths the direct light.
+            let dye = match &m.emission {
+                Some(e) => Some(optobench_analysis::fluorescence::dye_light(
+                    scene,
+                    &e.fluorophore,
+                    e.source.as_deref(),
+                    EMISSION_RINGS,
+                )?),
+                None => None,
+            };
+            let d = dye
+                .as_ref()
+                .map_or(traced, |l| &l.traced)
                 .detectors
                 .iter()
                 .find(|d| d.id == m.detector)
                 .ok_or_else(|| format!("no detector `{}`", m.detector))?;
+            if let (Some(light), true) = (&dye, d.direct_power <= 0.0) {
+                let ends = optobench_analysis::direct::ends(&light.scene, &light.built, &light.traced);
+                let fluorophore = &light.scene.sources[0].id;
+                return Err(format!(
+                    "a `{}` term cannot be measured: none of the light of dye `{fluorophore}`, excited by `{}`, reaches detector `{}` along its main paths{}",
+                    m.term.name(),
+                    light.source,
+                    m.detector,
+                    optobench_analysis::direct::in_words(&ends, fluorophore)
+                        .map(|w| format!(": {w}"))
+                        .unwrap_or_default()
+                ));
+            }
             if d.direct_power <= 0.0 && !matches!(m.term, Term::Power | Term::Backscatter) {
-                return Err(format!("no direct light reaches detector `{}`", m.detector));
+                // Say why, and where the direct light goes instead (the trace is there).
+                let why = scene.build().ok().and_then(|built| {
+                    optobench_analysis::direct::why_none(scene, &built, traced, &m.detector)
+                });
+                return Err(match why {
+                    Some(why) => format!("a `{}` term cannot be measured: {why}", m.term.name()),
+                    None => format!("no direct light reaches detector `{}`", m.detector),
+                });
             }
             Ok(match &m.term {
                 Term::Focus => vec![d.direct_rms_radius],
