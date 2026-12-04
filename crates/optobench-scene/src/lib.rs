@@ -994,12 +994,13 @@ impl Scene {
                     ..
                 } => {
                     let id = &element.id;
-                    if *drawn {
-                        barrels.push((
-                            owner,
-                            transform,
-                            barrel::Barrel::of(objective, *diameter, *shoulder, *front_diameter),
-                        ));
+                    // Drawn, its barrel also clips (M22); where a CAD body stands for it,
+                    // that body does.
+                    let drawing = drawn.then(|| {
+                        barrel::Barrel::of(objective, *diameter, *shoulder, *front_diameter)
+                    });
+                    if let Some(b) = drawing {
+                        barrels.push((owner, transform, b));
                     }
                     if !(objective.focal_length > 0.0
                         && objective.na > 0.0
@@ -1028,11 +1029,57 @@ impl Scene {
                         role: Role::Objective {
                             objective: std::sync::Arc::new(objective.clone()),
                             exit_medium: air,
+                            front_radius: drawing.map(|b| b.clear_front_radius()),
                         },
                         negative_medium: air,
                         positive_medium: air,
                         owner,
                     });
+                    for wall in drawing.map(|b| b.walls()).unwrap_or_default() {
+                        let along = |z: f64| {
+                            transform
+                                * optobench_math::Transform::from_translation(Vec3::new(
+                                    0.0, 0.0, z,
+                                ))
+                        };
+                        let (shape, placement, region) = match wall {
+                            barrel::Wall::Ring { z, inner, outer } => (
+                                Shape::Profile(flat.shape()),
+                                along(z),
+                                Region::Annulus { inner, outer },
+                            ),
+                            barrel::Wall::Side {
+                                z,
+                                start_radius,
+                                end_radius,
+                                length,
+                            } => (
+                                if (start_radius - end_radius).abs() <= 1e-12 {
+                                    Shape::Cylinder {
+                                        radius: start_radius,
+                                        length,
+                                    }
+                                } else {
+                                    Shape::Cone {
+                                        start_radius,
+                                        end_radius,
+                                        length,
+                                    }
+                                },
+                                along(z),
+                                Region::Disk { radius: 0.0 },
+                            ),
+                        };
+                        system.faces.push(Face {
+                            shape,
+                            placement,
+                            region,
+                            role: Role::Absorber,
+                            negative_medium: air,
+                            positive_medium: air,
+                            owner,
+                        });
+                    }
                     // Its front plane, for light coming back from the sample (M11c).
                     system.faces.push(Face {
                         shape: Shape::Profile(flat.shape()),
@@ -1043,7 +1090,7 @@ impl Scene {
                                 objective.pupil_distance,
                             )),
                         region: Region::Disk {
-                            radius: diameter / 2.0,
+                            radius: drawing.map_or(diameter / 2.0, |b| b.clear_front_radius()),
                         },
                         role: Role::ObjectiveFront {
                             objective: std::sync::Arc::new(objective.clone()),

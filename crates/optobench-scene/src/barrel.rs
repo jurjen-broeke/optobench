@@ -1,6 +1,8 @@
-//! An ideal objective's barrel, for drawing (M22a): it shows which way the objective faces
-//! and where its back aperture is. It is not traced: what passes is decided by the pupil
-//! and front planes, as before.
+//! An ideal objective's barrel (M22a): drawn, it shows which way the objective faces and
+//! where its back aperture is. It also clips (M22, decided with the user 2026-12-03): its
+//! outside stops the light that meets it, [`Barrel::walls`], and light passes the front
+//! only through the front lens, [`Barrel::clear_front_radius`]. What passes the pupil and
+//! the front lens is still decided by the ideal objective; inside it nothing is vignetted.
 //!
 //! In the objective's local frame the pupil plane is z = 0 and the front plane is
 //! z = `pupil_distance`, +z towards the sample. The proportions follow a maker's drawing of
@@ -30,6 +32,36 @@ pub const NOSE_ANGLE_DEG: f64 = 40.0;
 pub const FRONT_SHARE: f64 = 2.2;
 /// The wavelength the front lens is sized at: the d line (µm).
 const D_LINE: f64 = 0.5876;
+/// How much wider the clear front lens and back opening are than the design's cone of
+/// light: the maker's drawing gives Ø 6.1 where the cone is Ø 6.0 (above). It keeps the
+/// marginal rays of other wavelengths, which a dispersive immersion spreads by a few
+/// tenths of a percent, from being clipped at the edge.
+pub const CLEAR_SHARE: f64 = 6.1 / 6.0;
+
+/// A piece of the barrel's outside, in the objective's frame (mm), that stops light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wall {
+    /// A flat ring square to the axis at `z`.
+    Ring {
+        /// Where it is.
+        z: f64,
+        /// Its hole's radius.
+        inner: f64,
+        /// Its outer radius.
+        outer: f64,
+    },
+    /// A cylinder or a cone from `z` along +z.
+    Side {
+        /// Where it starts.
+        z: f64,
+        /// Its radius there.
+        start_radius: f64,
+        /// Its radius at its end.
+        end_radius: f64,
+        /// Its length.
+        length: f64,
+    },
+}
 
 /// The barrel's sizes, in the objective's local frame (mm).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +103,51 @@ impl Barrel {
             front_lens: front_lens.min(front_diameter),
             back_aperture: 2.0 * objective.pupil_radius(),
         }
+    }
+
+    /// The clear front lens's radius: the light from the sample enters, and the light to it
+    /// leaves, within it.
+    pub fn clear_front_radius(&self) -> f64 {
+        (0.5 * self.front_lens * CLEAR_SHARE).min(0.5 * self.front_diameter)
+    }
+
+    /// The outside that stops light, from the outline: the thread's top around the back
+    /// opening (as wide as the back aperture, with [`CLEAR_SHARE`]), the thread, the
+    /// shoulder, the body, the lower barrel, the nose cone and the front around the clear
+    /// front lens.
+    pub fn walls(&self) -> Vec<Wall> {
+        let outline = self.outline();
+        // Without the front lens itself, the last piece.
+        let edge = &outline[..outline.len() - 1];
+        let last = edge.len() - 2;
+        let thread = THREAD_SHARE * 0.5 * self.diameter;
+        let mut walls = Vec::new();
+        for (k, w) in edge.windows(2).enumerate() {
+            let ((z0, r0), (z1, r1)) = (w[0], w[1]);
+            if (z1 - z0).abs() <= 1e-12 {
+                let inner = match k {
+                    0 => (0.5 * self.back_aperture * CLEAR_SHARE).min(0.98 * thread),
+                    _ if k == last => self.clear_front_radius(),
+                    _ => r0.min(r1),
+                };
+                let outer = r0.max(r1);
+                if outer > inner {
+                    walls.push(Wall::Ring {
+                        z: z0,
+                        inner,
+                        outer,
+                    });
+                }
+            } else if z1 > z0 {
+                walls.push(Wall::Side {
+                    z: z0,
+                    start_radius: r0,
+                    end_radius: r1,
+                    length: z1 - z0,
+                });
+            }
+        }
+        walls
     }
 
     /// The outer outline from the thread's top to the axis at the front, as (z, radius)
@@ -182,6 +259,52 @@ mod tests {
         // the drawing is not symmetric.
         assert!(outline.windows(2).all(|w| w[1].0 >= w[0].0));
         assert!(outline.iter().all(|p| p.1 <= 19.0));
+        // The walls that clip follow it: the thread's top around the back opening, the
+        // thread, the shoulder, the body, the step, the lower barrel, the nose cone and the
+        // front around the clear front lens; nothing over the front lens.
+        let walls = barrel.walls();
+        assert_eq!(walls.len(), 8, "{walls:?}");
+        assert_eq!(
+            walls[0],
+            Wall::Ring {
+                z: -THREAD_LENGTH,
+                inner: 8.8 * CLEAR_SHARE,
+                outer: 0.84 * 19.0
+            }
+        );
+        let Wall::Side {
+            z,
+            start_radius,
+            end_radius,
+            length,
+        } = walls[6]
+        else {
+            panic!("the nose is a side: {:?}", walls[6]);
+        };
+        assert_eq!(
+            (z, start_radius, end_radius),
+            (outline[6].0, outline[6].1, front)
+        );
+        assert!((z + length - 72.957).abs() < 1e-12);
+        let clear = 0.5 * barrel.front_lens * CLEAR_SHARE;
+        assert!((barrel.clear_front_radius() - clear).abs() < 1e-15);
+        assert_eq!(
+            walls[7],
+            Wall::Ring {
+                z: 72.957,
+                inner: clear,
+                outer: front
+            }
+        );
+        // The sides run on from one to the next.
+        let sides: Vec<(f64, f64)> = walls
+            .iter()
+            .filter_map(|w| match *w {
+                Wall::Side { z, length, .. } => Some((z, z + length)),
+                Wall::Ring { .. } => None,
+            })
+            .collect();
+        assert!(sides.windows(2).all(|w| (w[0].1 - w[1].0).abs() < 1e-12));
         // A front diameter wider than the lower barrel is held to it.
         let wide = Barrel::of(&o, 38.0, 0.0, Some(50.0));
         assert!((wide.front_diameter - 0.94 * 38.0).abs() < 1e-12);

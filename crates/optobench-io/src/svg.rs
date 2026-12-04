@@ -102,6 +102,21 @@ fn outline(built: &Built, face: usize, view: View) -> Vec<Vec<Vec3>> {
                     .collect()
             })
             .collect(),
+        Shape::Cone {
+            start_radius,
+            end_radius,
+            length,
+        } => [Vec3::X, Vec3::Y]
+            .into_iter()
+            .filter(|axis| shown(*axis))
+            .flat_map(|axis| [axis, -axis])
+            .map(|axis| {
+                vec![
+                    to_scene(axis * *start_radius),
+                    to_scene(axis * *end_radius + Vec3::new(0.0, 0.0, *length)),
+                ]
+            })
+            .collect(),
         Shape::Cylinder { radius, length } => [(Vec3::X, *radius), (Vec3::Y, *radius)]
             .into_iter()
             .filter(|(axis, _)| shown(*axis))

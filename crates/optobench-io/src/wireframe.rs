@@ -5,7 +5,7 @@
 
 use optobench_math::Vec3;
 use optobench_scene::{Built, Owner};
-use optobench_trace::nonsequential::{Region, Role, Shape};
+use optobench_trace::nonsequential::{Region, Shape};
 
 /// Points on a rim circle.
 const RIM: usize = 48;
@@ -61,11 +61,8 @@ pub fn wireframe(built: &Built, max_points: usize) -> Vec<(Owner, Vec<Vec<Vec3>>
         }
     }
     for face in &built.system.faces {
-        if matches!(
-            face.role,
-            Role::Objective { .. } | Role::ObjectiveFront { .. }
-        ) && built.barrels.iter().any(|b| b.0 == face.owner)
-        {
+        // A drawn barrel stands for its objective's planes and walls.
+        if built.barrels.iter().any(|b| b.0 == face.owner) {
             continue;
         }
         let to_scene = |p: Vec3| face.placement.apply_point(p);
@@ -83,6 +80,27 @@ pub fn wireframe(built: &Built, max_points: usize) -> Vec<(Owner, Vec<Vec<Vec3>>
                         .collect()
                 })
                 .collect(),
+            Shape::Cone {
+                start_radius,
+                end_radius,
+                length,
+            } => {
+                let mut lines = vec![
+                    circle(*start_radius, |_| Some(0.0)),
+                    circle(*end_radius, |_| Some(*length)),
+                ];
+                for a in [0.0_f64, 0.25, 0.5, 0.75] {
+                    let (c, s) = (
+                        (a * core::f64::consts::TAU).cos(),
+                        (a * core::f64::consts::TAU).sin(),
+                    );
+                    lines.push(vec![
+                        Vec3::new(start_radius * c, start_radius * s, 0.0),
+                        Vec3::new(end_radius * c, end_radius * s, *length),
+                    ]);
+                }
+                lines
+            }
             Shape::Cylinder { radius, length } => {
                 let mut lines = vec![
                     circle(*radius, |_| Some(0.0)),
