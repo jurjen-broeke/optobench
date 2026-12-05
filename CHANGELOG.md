@@ -3,6 +3,29 @@
 All notable changes, newest first. File-format bumps (`optobench/<N>`) are always listed
 with the release that introduced them.
 
+## 0.26.0 (2026-12-04)
+
+- **Why no direct light reaches a detector.** Terms on a detector (focus, centring,
+  pointing, collimation, diameter) are measured on the sources' direct light, their main
+  paths. In a fluorescence microscope the excitation's main path ends in the sample, so the
+  camera gets none, while the dye's light drawn since 0.25.0 reaches it: Optimise said only
+  "no direct light reaches detector". Now it says which term cannot be measured, what
+  direct light is, where each source's direct light ends instead (the main ends with
+  their share of its power), and what reaches the detector split off. The trace reports
+  it per detector (`no_direct_light`) and then every source's ends (`direct_ends`). In the
+  window, such a detector shows "direct: none" in red with the reason on hover in place of rows
+  of zeros, its terms under Merit are marked "!" in red, with the reason on hover, and the dye's light is
+  drawn dashed: it is drawn only and not traced with the sources' light.
+- **Focus on a dye's light.** A focus, centring, pointing, collimation or diameter term
+  can be measured on a dye's light instead of the sources' direct light: `emission =
+  "<dye>"`, and optionally `source`, the one exciting it (default: the first that does).
+  The light is the one drawn dashed, from the middle of what the source excites, over the
+  cone the objective takes in, at the emission's peak, here with 6 rings (127 rays per
+  excited layer); its main paths count. So a microscope's camera is focused on the image
+  of a point in the sample. In the window: the term's "light" under Properties, and the
+  term lists the dye. The optimise and tolerancing reports give `emission` and `source`.
+  When none of the dye's light reaches the detector, the message says where it ends.
+
 ## 0.25.0 (2026-12-04)
 
 - M24, aids to aligning a microscope, asked for by the user with a layout of their own:

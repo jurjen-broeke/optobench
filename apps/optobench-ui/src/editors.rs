@@ -1269,6 +1269,11 @@ pub fn entry(
     if table == "light_path" {
         operations.extend(light_path_editor(ui, &target, entry, context));
     }
+    // A term on a detector: on the sources' direct light, or on a dye's.
+    let on_light = table == "merit" && on_detector_light(entry);
+    if on_light {
+        operations.extend(merit_light_field(ui, &base, &target, entry, context));
+    }
     // On a table layout the height is the position's Z.
     let shown_as_z = context.pitch.is_some() && entry["hole"].is_array();
     egui::Grid::new(format!("entry-{base}"))
@@ -1278,6 +1283,7 @@ pub fn entry(
             for key in keys(entry) {
                 if (shown_as_z && key == "height")
                     || ["group", "id", "mount"].contains(&key.as_str())
+                    || (on_light && ["emission", "source"].contains(&key.as_str()))
                 {
                     continue;
                 }
@@ -1739,6 +1745,94 @@ fn response_field(
 
 /// How a source's rays are coloured (`ray_colour`, M22b): by how each ended (the
 /// default, not written) or by its wavelength.
+/// Whether a merit term is measured on the light reaching a detector, which can be a
+/// dye's (`emission`).
+pub fn on_detector_light(term: &Value) -> bool {
+    matches!(
+        term["kind"].as_str(),
+        Some("focus" | "centring" | "pointing" | "collimation" | "diameter")
+    )
+}
+
+/// The light a merit term on a detector is measured on: the sources' direct light, or a
+/// dye's (`emission`) from where a source excites it (`source`; the first that does when
+/// not given).
+fn merit_light_field(
+    ui: &mut Ui,
+    base: &str,
+    target: &Value,
+    entry: &Value,
+    context: &Context,
+) -> Vec<Value> {
+    let mut operations = Vec::new();
+    let op = |kind: &str, key: &str, value: Option<&str>| {
+        let mut op = target.clone();
+        op["op"] = json!(kind);
+        op["key"] = json!(key);
+        if let Some(v) = value {
+            op["value"] = json!(v);
+        }
+        op
+    };
+    let dyes: Vec<&str> = context
+        .fluorophores
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    let now = entry["emission"].as_str();
+    if dyes.is_empty() && now.is_none() {
+        return operations;
+    }
+    let named = |dye: Option<&str>| match dye {
+        None => "the sources' direct light".to_owned(),
+        Some(d) => format!("dye {d}'s light"),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("light").color(DARK.text_dim)).on_hover_text(
+            "The sources' direct light: their main paths, not light reflected off them. A dye's light: what it gives off from the middle of what a source excites, over the cone the objective takes in, at its emission's peak; the same light drawn dashed",
+        );
+        egui::ComboBox::from_id_salt(format!("{base}/emission"))
+            .selected_text(named(now))
+            .show_ui(ui, |ui| {
+                for dye in std::iter::once(None).chain(dyes.iter().map(|d| Some(*d))) {
+                    if ui.selectable_label(now == dye, named(dye)).clicked() && now != dye {
+                        match dye {
+                            Some(d) => operations.push(op("set", "emission", Some(d))),
+                            None => {
+                                operations.push(op("unset", "emission", None));
+                                if entry["source"].is_string() {
+                                    operations.push(op("unset", "source", None));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+    });
+    if now.is_some() {
+        let source = entry["source"].as_str();
+        let named = |s: Option<&str>| s.unwrap_or("the first that excites it").to_owned();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("excited by").color(DARK.text_dim));
+            egui::ComboBox::from_id_salt(format!("{base}/source"))
+                .selected_text(named(source))
+                .show_ui(ui, |ui| {
+                    let choices = std::iter::once(None)
+                        .chain(context.sources.iter().map(|s| Some(s.as_str())));
+                    for s in choices {
+                        if ui.selectable_label(source == s, named(s)).clicked() && source != s {
+                            operations.push(match s {
+                                Some(s) => op("set", "source", Some(s)),
+                                None => op("unset", "source", None),
+                            });
+                        }
+                    }
+                });
+        });
+    }
+    operations
+}
+
 fn ray_colour_field(ui: &mut Ui, base: &str, target: &Value, entry: &Value) -> Vec<Value> {
     let mut operations = Vec::new();
     let now = entry["ray_colour"].as_str().unwrap_or("end");

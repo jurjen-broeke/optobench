@@ -436,6 +436,12 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
                 "angular_bin_deg": optobench_scene::ANGULAR_BIN_DEGREES,
                 "angular_power_w": d.angular,
             });
+            // Why no direct light, which the detector terms measure, reaches it.
+            if let Some(why) =
+                optobench_analysis::direct::why_none(&scene, &built, &traced, &d.id)
+            {
+                value["no_direct_light"] = json!(why);
+            }
             // Light of a continuous spectrum, or crossing a passive detector, by wavelength.
             if d.passive() || !d.spectra.is_empty() {
                 if let Some(detector) = scene.detectors.iter().find(|x| x.id == d.id) {
@@ -529,6 +535,21 @@ pub(crate) fn trace(parameters: &Parameters) -> Result<Value, CommandError> {
     // On a table layout: where alignment irises go on the bench.
     if let Some(irises) = crate::irises::alignment(&source, &scene, &built, &traced) {
         result["alignment_irises"] = irises;
+    }
+    // Where each source's direct light ends, when a detector gets none of it.
+    if traced.detectors.iter().any(|d| d.direct_power <= 0.0) {
+        result["direct_ends"] = json!(
+            optobench_analysis::direct::ends(&scene, &built, &traced)
+                .iter()
+                .map(|e| json!({
+                    "source": e.source,
+                    "end": e.end,
+                    "item": e.item,
+                    "power_w": e.power,
+                    "share": e.share,
+                }))
+                .collect::<Vec<_>>()
+        );
     }
     // How each source fills each objective's back aperture (M24).
     let fills = optobench_analysis::backfill::backfill(&scene, &built, &traced);

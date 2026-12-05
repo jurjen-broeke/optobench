@@ -11,6 +11,12 @@
 //! weight = 1.0                      # optional; residuals are mm, mrad or a fraction
 //!
 //! [[merit]]
+//! kind = "focus"                    # focus, centring, pointing, collimation and diameter
+//! detector = "camera"               # measure the sources' direct light; with `emission`,
+//! emission = "gfp"                  # the light of that dye instead, from where `source`
+//! source = "laser"                  # (optional; default the first that does) excites it
+//!
+//! [[merit]]
 //! kind = "diameter"                 # the direct beam's diameter (2√2 × its RMS radius:
 //! detector = "screen"               # an even disc's edge, a Gaussian's 1/e²)
 //! target = 5.0                      # mm, required
@@ -40,7 +46,7 @@
 //!                                   # the optics leave a choice
 //! ```
 
-use optobench_optimize::{Merit, Term};
+use optobench_optimize::{Emission, Merit, Term};
 use toml::{Table, Value};
 
 use crate::scene_file::{FileError, Item, check_keys, error, items};
@@ -61,6 +67,7 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             term: Term::Headroom,
             detector: String::new(),
             weight,
+            emission: None,
         });
     }
     let weight = || -> Result<f64, FileError> {
@@ -91,6 +98,7 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             },
             detector: item.text("detector")?.to_owned(),
             weight: weight()?,
+            emission: None,
         });
     }
     if kind == "irradiance" {
@@ -114,6 +122,7 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             },
             detector: String::new(),
             weight: weight()?,
+            emission: None,
         });
     }
     if kind == "backfill" {
@@ -140,12 +149,21 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             },
             detector: String::new(),
             weight: weight()?,
+            emission: None,
         });
     }
     let targeted = matches!(kind, "centring" | "pointing" | "diameter");
     let mut keys = vec!["kind", "detector", "weight"];
     if targeted {
         keys.push("target");
+    }
+    // Measured on a dye's light, from where a source excites it.
+    let on_light = matches!(
+        kind,
+        "focus" | "centring" | "pointing" | "collimation" | "diameter"
+    );
+    if on_light {
+        keys.extend(["emission", "source"]);
     }
     check_keys(item.table, &keys, &item.context)?;
     let target = if kind == "diameter" {
@@ -179,10 +197,27 @@ pub(crate) fn term(item: &Item) -> Result<Merit, FileError> {
             item.context
         )));
     }
+    let emission = match item.table.get("emission") {
+        None if item.table.contains_key("source") => {
+            return Err(error(format!(
+                "{}: `source` says which source excites the dye of `emission`; give `emission` too",
+                item.context
+            )));
+        }
+        None => None,
+        Some(_) => Some(Emission {
+            fluorophore: item.text("emission")?.to_owned(),
+            source: match item.table.get("source") {
+                None => None,
+                Some(_) => Some(item.text("source")?.to_owned()),
+            },
+        }),
+    };
     Ok(Merit {
         term,
         detector: item.text("detector")?.to_owned(),
         weight,
+        emission,
     })
 }
 
